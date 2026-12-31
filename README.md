@@ -5,16 +5,20 @@ A local Chrome Manifest V3 extension for manual and automatic trading-card price
 ## How a search works
 
 1. `query.js` reads what you typed: `Charizard ex 199/165`, `DMU-107`, `Sheoldred, the Apocalypse (DMU) 107`, or just a name.
-2. `catalog.js` finds the printing in a card database: Scryfall for Magic, TCGdex for Pokémon. If several fit, you choose from pictures.
-3. `adapters/shopify.js` searches each enabled store with wording specific to that printing.
-4. `listing.js` reads each result into set, number, finish, language, grade and product type.
-5. `matching.js` labels it:
+2. `catalog.js` finds the printing in a card database: Scryfall for Magic, TCGdex for Pokémon. If several fit, you choose from pictures, with related names listed below.
+3. The panel shows the chosen card with its TCGplayer prices, so you can review it while the stores are checked.
+4. `adapters/shopify.js` searches each enabled store with wording specific to that printing.
+5. `listing.js` reads each result into set, number, finish, language, grade and product type.
+6. `matching.js` labels it:
    - **Exact**: TCGplayer ID, or name with set and number, agree.
    - **Likely**: the details agree but something is missing.
    - **Needs review**: only part of it could be checked.
 
 Only exact, in-stock listings can become a "Lowest" price, and each finish is priced separately.
 Gundam and One Piece are matched on the printed product code, without a card database. Alternate arts share a code, so check the version.
+
+TCGplayer prices are in US dollars. They come from the card databases, which refresh them about once a day, not from TCGplayer directly.
+In a card list, choose all the versions first; the stores are then searched for the whole list.
 
 ## Search options
 
@@ -82,6 +86,8 @@ A store may block or customize these endpoints. If so, it needs a custom adapter
 - Stores share a request limit. After an HTTP 429, all store requests pause, then each is retried once.
 
 ## Tests
+
+When you change the version in `manifest.json`, change `VERSION` in `protocol.js` too. The panel uses it to notice an outdated background script.
 
 Run `npm test` (Node 20 or later). The fixtures are real store results, so add an example there when a store's format is misread.
 

@@ -1,9 +1,10 @@
 import { STORES } from "./stores.js";
 import { searchShopifyStore } from "./adapters/shopify.js";
 import { normalizeCardNumber } from "./matching.js";
-import { loadByTcgplayerId, loadCard, resolveCard } from "./catalog.js";
+import { loadByTcgplayerId, loadCard, loadDetails, resolveCard } from "./catalog.js";
 import { storeClient } from "./http.js";
 import { bestPrices } from "./pricing.js";
+import { VERSION } from "./protocol.js";
 
 const DEFAULT_STORE_IDS = STORES.filter(store => store.enabled).map(store => store.id);
 
@@ -58,29 +59,50 @@ const describeError = error => error.name === "TimeoutError" ? "Connection timed
 async function identify(message) {
   if (message.cardId) {
     const { card, printings } = await loadCard(message.cardId);
-    return { status: "one", cards: [card], printings, notice: null };
+    return { status: "one", cards: [card], printings, related: [], notice: null };
   }
   if (message.tcgplayerId && message.game !== "pokemon") {
     const found = await loadByTcgplayerId(message.tcgplayerId).catch(() => null);
-    if (found) return { status: "one", cards: [found.card], printings: found.printings, notice: null };
+    if (found) return { status: "one", cards: [found.card], printings: found.printings, related: [], notice: null };
   }
   return resolveCard(message.cardNumber, message.game || "any");
 }
 
-async function searchAllStores(message) {
+function readQuery(message) {
   const query = String(message.cardNumber || "").trim();
   if ((!query && !message.cardId) || query.length > 150) throw new Error("Enter a search term (maximum 150 characters).");
+  return query;
+}
+
+function mustChoose(identity, message) {
+  const oneName = new Set(identity.cards.map(card => `${card.game}:${card.name.toLowerCase()}`)).size === 1;
+  return identity.status === "many" && !(message.anyPrinting && oneName);
+}
+
+// First step of a search: the card and its TCGplayer details, or the versions to choose from. No store is contacted.
+async function identifyCard(message) {
+  const query = readQuery(message), identity = await identify(message), needsChoice = mustChoose(identity, message);
+  const card = needsChoice || identity.cards[0].typed ? null : (identity.cards[0].market || !identity.cards[0].id) ? identity.cards[0]
+    : await loadDetails(identity.cards[0].id).catch(() => identity.cards[0]);
+  return {
+    cardNumber: query || identity.cards[0].name, notice: identity.notice, needsChoice, card, anyPrinting: Boolean(message.anyPrinting && card),
+    choices: { cards: identity.status === "many" ? identity.cards : identity.printings, related: identity.related }
+  };
+}
+
+const running = new Set(), cancelled = new Set();
+
+async function searchAllStores(message) {
+  const query = readQuery(message);
   const settings = await getSettings();
   const enabledIds = new Set(settings.enabledStoreIds);
   const activeStores = [...STORES, ...settings.customStores].filter(store => !store.closed && store.enabled !== false && enabledIds.has(store.id));
   if (!activeStores.length) throw new Error("Enable at least one supported store before searching.");
 
   const identity = await identify(message);
+  if (mustChoose(identity, message)) throw new Error("Several versions fit. Search again and choose one.");
   const label = query || identity.cards[0].name;
-  const base = { cardNumber: label, searchedAt: new Date().toISOString(), notice: identity.notice, stores: [], products: [], variants: [], best: [], hidden: { japanese: 0, graded: 0 } };
-
-  const oneName = new Set(identity.cards.map(card => `${card.game}:${card.name.toLowerCase()}`)).size === 1;
-  if (identity.status === "many" && !(message.anyPrinting && oneName)) return { ...base, needsChoice: true, cards: identity.cards };
+  const base = { cardNumber: label, searchedAt: new Date().toISOString(), notice: identity.notice };
 
   const card = identity.cards[0];
   const widen = message.anyPrinting && card.id;
@@ -90,6 +112,8 @@ async function searchAllStores(message) {
     anyPrinting: Boolean(widen), includeJapanese: Boolean(message.includeJapanese), includeGraded: Boolean(message.includeGraded)
   };
 
+  // Changing the version mid-search stops the remaining requests, which would use up the stores' shared limit.
+  const client = { getJson: async url => { if (cancelled.has(message.requestId)) throw new Error("Search cancelled."); return storeClient.getJson(url); } };
   let done = 0;
   const outcomes = await Promise.all(activeStores.map(async store => {
     const outcome = { storeId: store.id, storeName: store.name, ok: false, products: [], searchUrl: `${store.origin}/search?q=${encodeURIComponent(card.searchName)}` };
@@ -97,7 +121,7 @@ async function searchAllStores(message) {
       const permission = await chrome.permissions.contains({ origins: [`${new URL(store.origin).origin}/*`] });
       if (!permission) return { ...outcome, error: "Host permission has not been granted." };
       if (store.platform !== "shopify") return { ...outcome, error: "This store adapter is not supported." };
-      return { ...outcome, ok: true, ...await searchShopifyStore(store, target) };
+      return { ...outcome, ok: true, ...await searchShopifyStore(store, target, client) };
     } catch (error) {
       return { ...outcome, error: describeError(error) };
     } finally {
@@ -106,6 +130,7 @@ async function searchAllStores(message) {
     }
   }));
 
+  if (cancelled.delete(message.requestId)) throw new Error("Search cancelled.");
   const products = outcomes.flatMap(outcome => outcome.products || []);
   const { variants, best } = bestPrices(products);
   const hidden = { japanese: 0, graded: 0 };
@@ -131,9 +156,23 @@ function saveSettings(patch) {
   return settingsWrite;
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, _sender, respond) => {
+  const sendResponse = reply => respond({ version: VERSION, ...reply });
+  if (message?.type === "IDENTIFY_CARD") {
+    identifyCard(message).then(data => sendResponse({ ok: true, data })).catch(error => sendResponse({ ok: false, error: describeError(error) }));
+    return true;
+  }
+  if (message?.type === "CARD_DETAILS") {
+    loadDetails(String(message.cardId)).then(data => sendResponse({ ok: true, data })).catch(error => sendResponse({ ok: false, error: describeError(error) }));
+    return true;
+  }
+  if (message?.type === "CANCEL_SEARCH") {
+    if (running.has(message.requestId)) cancelled.add(message.requestId);
+    return;
+  }
   if (message?.type === "SEARCH_CARD") {
-    keepAlive(searchAllStores(message)).then(data => sendResponse({ ok: true, data })).catch(error => sendResponse({ ok: false, error: describeError(error) }));
+    running.add(message.requestId);
+    keepAlive(searchAllStores(message)).finally(() => { running.delete(message.requestId); cancelled.delete(message.requestId); }).then(data => sendResponse({ ok: true, data })).catch(error => sendResponse({ ok: false, error: describeError(error) }));
     return true;
   }
   if (message?.type === "GET_SETTINGS") {

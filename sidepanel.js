@@ -1,3 +1,5 @@
+import { filterCards, groupBySet } from "./choices.js";
+import { checkReply, ReloadNeededError } from "./protocol.js";
 import { findProductCode, parseReferences } from "./query.js";
 import { STORES } from "./stores.js";
 import { getTCGplayerCard, getTCGplayerCardByProductId } from "./tcgplayer.js";
@@ -9,7 +11,8 @@ const addStoreForm = $("#add-store-form"), addStoreButton = $("#add-store-button
 const printingMode = $("#printing-mode"), includeJapanese = $("#include-japanese"), includeGraded = $("#include-graded");
 const MATCH_LABELS = { exact: "Exact match", likely: "Likely match", review: "Needs review" };
 let detected = null;
-let lastSingle = null;
+let single = null;
+let batch = null;
 let stores = [...STORES];
 let settings = { enabledStoreIds: STORES.filter(store => store.enabled).map(store => store.id), customStores: [] };
 const connectionStates = new Map();
@@ -73,46 +76,97 @@ function cardTCGplayerUrl(card, fallback) {
     : `https://www.tcgplayer.com/search/all/product?q=${encodeURIComponent(card ? `${card.name} ${card.number}` : fallback)}&view=grid`;
 }
 function printingLabel(card) { return `${card.setName}${card.game === "magic" ? ` (${card.setCode.toUpperCase()})` : ""} · #${card.number}${card.total ? `/${card.total}` : ""}`; }
-function renderCardOverview(data) {
-  const { card, products } = data, known = getTCGplayerCard(data.cardNumber), first = products[0];
+function cardImages(card) {
+  return [card.image, ...(card.tcgplayerIds || []).map(id => `https://product-images.tcgplayer.com/fit-in/400x400/${id}.jpg`)].filter(Boolean);
+}
+// Shows the first picture that loads, or a labelled placeholder when none does.
+function cardPicture(sources, className, alt = "") {
+  const box = el("span", `card-picture ${className}`), queue = [...sources];
+  const next = () => {
+    const src = queue.shift();
+    if (!src) { box.classList.add("no-picture"); box.replaceChildren(el("span", "", "No picture available")); return; }
+    const image = document.createElement("img"); image.alt = alt; image.loading = "lazy";
+    image.addEventListener("error", next); image.src = src; box.replaceChildren(image);
+  };
+  next(); return box;
+}
+function renderMarket(card) {
+  const box = el("div", "market"); box.append(el("strong", "market-title", "TCGplayer price"));
+  if (!card.market) { box.append(el("p", "hint", "No TCGplayer price is recorded for this version.")); return box; }
+  for (const entry of card.market.prices) {
+    const row = el("div", "market-row"), low = entry.low != null ? ` (low ${money(entry.low, "USD")})` : "";
+    row.append(el("span", "", entry.finish), el("strong", "", entry.market != null ? `${money(entry.market, "USD")}${low}` : `Low ${money(entry.low, "USD")}`)); box.append(row);
+  }
+  const updated = card.market.updated ? new Date(card.market.updated) : null;
+  box.append(el("p", "hint", `US dollars${updated && !Number.isNaN(updated.getTime()) ? `, updated ${updated.toLocaleDateString()}` : ""}. Stores list their own currency.`));
+  return box;
+}
+function cardFacts(card) {
+  return [printingLabel(card), [card.rarity, ...card.treatments].filter(Boolean).join(" · "), card.type, card.artist && `Art by ${card.artist}`].filter(Boolean).map(text => el("p", "overview-meta", text));
+}
+// The card itself, shown before and above the store listings so it can be reviewed while they load.
+function renderCardOverview(data, changeVersion) {
+  const { card, products = [], choices } = data, known = getTCGplayerCard(data.cardNumber), first = products[0];
   const overview = el("article", "card-overview"), url = known?.url || cardTCGplayerUrl(card, data.cardNumber);
-  const sources = [
-    ...(card?.image ? [{ src: card.image, url }] : []), ...(known ? [{ src: known.image, url: known.url }] : []),
-    ...(card ? [] : getImageSources(products.filter(product => product.match !== "review")))
-  ];
-  if (sources.length) {
-    const imageLink = el("a", "overview-image-link"), image = document.createElement("img");
-    imageLink.target = "_blank"; imageLink.rel = "noopener noreferrer"; imageLink.setAttribute("aria-label", "Open this card");
-    image.className = "overview-image"; image.alt = `Card image for ${card?.name || data.cardNumber}`; image.loading = "lazy";
-    setImageWithFallback(image, sources, source => { imageLink.href = source.url; });
-    imageLink.append(image); overview.append(imageLink);
+  const sources = card ? cardImages(card) : [...(known ? [known.image] : []), ...getImageSources(products.filter(product => product.match !== "review")).map(source => source.src)];
+  if (card || sources.length) {
+    const imageLink = el("a", "overview-image-link"); imageLink.href = url; imageLink.target = "_blank"; imageLink.rel = "noopener noreferrer"; imageLink.setAttribute("aria-label", "Open this card on TCGplayer");
+    imageLink.append(cardPicture(sources, "overview-image", `Card image for ${card?.name || data.cardNumber}`)); overview.append(imageLink);
   }
   const details = el("div", "overview-details");
   details.append(el("div", "overview-label", card ? data.anyPrinting ? "Any printing of" : "Searching for this printing" : "Matched on your text"), el("h2", "overview-title", card?.name || first?.title || data.cardNumber));
-  if (card && !data.anyPrinting) details.append(el("p", "overview-meta", printingLabel(card)));
-  if (card && !data.anyPrinting && (card.treatments.length || card.rarity)) details.append(el("p", "overview-meta", [card.rarity, ...card.treatments].filter(Boolean).join(" · ")));
+  if (card && !data.anyPrinting) details.append(...cardFacts(card), renderMarket(card));
   if (data.notice) details.append(el("p", "overview-note", data.notice));
-  const link = el("a", "tcgplayer-link", known || card?.tcgplayerIds?.length ? "View on TCGplayer ↗" : "Search TCGplayer ↗");
-  link.href = url; link.target = "_blank"; link.rel = "noopener noreferrer"; details.append(link);
-  overview.append(details); return overview;
+  const actions = el("div", "overview-actions"), link = el("a", "tcgplayer-link", known || card?.tcgplayerIds?.length ? "View on TCGplayer ↗" : "Search TCGplayer ↗");
+  link.href = url; link.target = "_blank"; link.rel = "noopener noreferrer"; actions.append(link);
+  const others = (choices?.cards.length || 0) + (choices?.related.length || 0);
+  if (changeVersion && card && !data.anyPrinting && others > 1) {
+    const change = el("button", "secondary change-version", `Change version (${others})`); change.type = "button"; change.addEventListener("click", changeVersion); actions.append(change);
+  }
+  details.append(actions); overview.append(details); return overview;
 }
-function renderChoices(container, data, choose) {
-  container.replaceChildren(el("h2", "section-title", `Which printing? ${data.cards.length} found`));
-  const filter = el("input"); filter.type = "text"; filter.placeholder = "Filter by name, set, number or version"; filter.setAttribute("aria-label", "Filter printings");
-  const grid = el("div", "choice-grid"), more = el("p", "hint");
-  const draw = () => {
-    const words = filter.value.toLowerCase().split(/\s+/).filter(Boolean);
-    const matching = data.cards.filter(card => { const text = `${card.name} ${card.setName} ${card.setCode} ${card.number} ${card.treatments.join(" ")} ${card.rarity || ""}`.toLowerCase(); return words.every(word => text.includes(word)); });
-    grid.replaceChildren(...matching.slice(0, 60).map(card => {
-      const button = el("button", "choice"); button.type = "button";
-      if (card.thumb) { const image = document.createElement("img"); image.src = card.thumb; image.alt = ""; image.loading = "lazy"; image.addEventListener("error", () => image.remove()); button.append(image); }
-      button.append(el("strong", "", card.name), el("span", "", printingLabel(card)));
-      if (card.treatments.length) button.append(el("span", "", card.treatments.join(" · ")));
-      button.addEventListener("click", () => choose(card)); return button;
-    }));
-    more.textContent = matching.length > 60 ? `Showing 60 of ${matching.length}. Type to narrow the list.` : matching.length ? "" : "No printings fit that filter.";
+const zoom = $("#card-zoom");
+zoom.addEventListener("click", event => { if (event.target === zoom) zoom.close(); });
+async function enlargeCard(card, choose) {
+  const draw = (shown, note) => {
+    const close = el("button", "secondary", "Close"), use = el("button", "", "Use this version"), actions = el("div", "zoom-actions");
+    close.type = use.type = "button"; close.addEventListener("click", () => zoom.close()); use.addEventListener("click", () => { zoom.close(); choose(card); });
+    actions.append(close, use);
+    zoom.replaceChildren(cardPicture(cardImages(shown), "zoom-picture", `${shown.name}, ${printingLabel(shown)}`), el("h2", "overview-title", shown.name), ...cardFacts(shown), note ? el("p", "hint", note) : renderMarket(shown), actions);
+    use.focus();
   };
-  filter.addEventListener("input", draw); draw(); container.append(filter, grid, more);
+  zoom.dataset.cardId = card.id; draw(card, card.market ? "" : "Loading TCGplayer details…"); zoom.showModal();
+  if (card.market) return;
+  let shown = card, note = "";
+  try { const reply = await send({ type: "CARD_DETAILS", cardId: card.id }); if (!reply.ok) throw new Error(reply.error); shown = reply.data; }
+  catch (error) { note = `TCGplayer details could not be loaded: ${error.message}`; }
+  if (zoom.open && zoom.dataset.cardId === card.id) draw(shown, note);
+}
+const MAX_SHOWN = 60;
+function renderChoices(container, { cards, related }, choose, keepCurrent) {
+  const heading = el("div", "choice-heading"); heading.append(el("h2", "section-title", `Which version? ${cards.length} found${related.length ? `, ${related.length} related` : ""}`));
+  if (keepCurrent) { const keep = el("button", "secondary", "Keep current version"); keep.type = "button"; keep.addEventListener("click", keepCurrent); heading.append(keep); }
+  const filter = el("input"); filter.type = "text"; filter.placeholder = "Filter by name, set, number or version"; filter.setAttribute("aria-label", "Filter versions");
+  const body = el("div");
+  const tile = card => {
+    const box = el("div", "choice"), pick = el("button", "choice-pick"), larger = el("button", "choice-enlarge secondary", "Enlarge"); pick.type = larger.type = "button";
+    pick.append(cardPicture([card.thumb, ...cardImages(card)].filter(Boolean), "choice-picture"), el("strong", "", card.name), el("span", "", printingLabel(card)));
+    if (card.treatments.length) pick.append(el("span", "", card.treatments.join(" · ")));
+    larger.setAttribute("aria-label", `Enlarge ${card.name}, ${printingLabel(card)}`);
+    pick.addEventListener("click", () => choose(card)); larger.addEventListener("click", () => enlargeCard(card, choose));
+    box.append(pick, larger); return box;
+  };
+  const section = list => {
+    const nodes = groupBySet(list.slice(0, MAX_SHOWN)).flatMap(group => { const grid = el("div", "choice-grid"); grid.append(...group.cards.map(tile)); return group.title ? [el("h3", "choice-set", group.title), grid] : [grid]; });
+    if (list.length > MAX_SHOWN) nodes.push(el("p", "hint", `Showing ${MAX_SHOWN} of ${list.length}. Type to narrow the list.`));
+    return nodes;
+  };
+  const draw = () => {
+    const main = filterCards(cards, filter.value), others = filterCards(related, filter.value);
+    body.replaceChildren(...section(main), ...(others.length ? [el("h2", "section-title related-title", "Related cards"), ...section(others)] : []));
+    if (!main.length && !others.length) body.append(el("p", "hint", "No versions fit that filter."));
+  };
+  filter.addEventListener("input", draw); draw(); container.replaceChildren(heading, filter, body);
 }
 function renderTCGplayerSingles(query, tcgplayerCard) {
   const knownCard = tcgplayerCard || getTCGplayerCard(query);
@@ -140,8 +194,8 @@ function renderTCGplayerSingles(query, tcgplayerCard) {
   block.append(link);
   return block;
 }
-function renderResults(container, data) {
-  container.replaceChildren(renderCardOverview(data));
+function renderResults(container, data, changeVersion) {
+  container.replaceChildren(renderCardOverview(data, changeVersion));
   const failed = data.stores.filter(result => !result.ok);
   data.stores.forEach(result => setConnection(result.storeId, result.ok, result.error || "Shopify search responded."));
   data.best.forEach(cheapest => {
@@ -166,46 +220,98 @@ function renderResults(container, data) {
     container.append(box);
   }
 }
-// request: { term, cardId?, tcgplayerId?, game? }
-async function searchCard(request, status, container) {
-  const term = String(request.term || "").trim(); if (!term) throw new Error("Enter a card name, number, or product code.");
-  const tcgplayerId = request.tcgplayerId || (/^\d{5,}$/.test(term) ? term : null);
-  if (!settings.enabledStoreIds.length) throw new Error("Enable at least one store in the Stores list before searching.");
-  const requestId = crypto.randomUUID();
-  const onProgress = message => {
-    if (message?.type !== "SEARCH_PROGRESS" || message.requestId !== requestId) return;
-    status.textContent = message.pausedMs > 1000 ? `Stores are limiting requests. Waiting about ${Math.ceil(message.pausedMs / 1000)}s… (${message.done} of ${message.total} done)` : `Checked ${message.done} of ${message.total} stores for ${term}…`;
-  };
-  status.textContent = `Identifying ${term}…`;
-  chrome.runtime.onMessage.addListener(onProgress);
-  let response;
-  try {
-    response = await chrome.runtime.sendMessage({
-      type: "SEARCH_CARD", requestId, cardNumber: term, cardId: request.cardId, tcgplayerId, game: request.game || game.value,
-      anyPrinting: printingMode.value === "any", includeJapanese: includeJapanese.checked, includeGraded: includeGraded.checked
-    });
-  } finally { chrome.runtime.onMessage.removeListener(onProgress); }
-  if (!response?.ok) throw new Error(response?.error || "Search failed.");
-  const data = response.data;
-  if (data.needsChoice) {
-    status.textContent = `Choose the printing of ${term} you want.`;
-    renderChoices(container, data, async card => {
-      container.replaceChildren();
-      if (container === resultsBox) lastSingle = { term, cardId: card.id, game: card.game };
-      try { await searchCard({ term, cardId: card.id, game: card.game }, status, container); }
-      catch (error) { status.textContent = `Error: ${error.message}`; container.replaceChildren(el("p", "empty", error.message)); }
-    });
-    return data;
-  }
-  status.textContent = `Results for ${data.card ? data.card.name : data.cardNumber}`;
-  renderResults(container, data);
-  if (tcgplayerId && !data.card && !data.products.length) container.append(renderTCGplayerSingles(term, { url: `https://www.tcgplayer.com/product/${tcgplayerId}?Language=English`, image: `https://product-images.tcgplayer.com/fit-in/400x400/${tcgplayerId}.jpg` }));
-  return data;
+async function send(message) {
+  let reply = null;
+  try { reply = await chrome.runtime.sendMessage(message); } catch { /* No background script answered; checkReply explains. */ }
+  return checkReply(message.type, reply);
 }
+function showError(status, error) {
+  status.textContent = `Error: ${error.message}`;
+  if (!(error instanceof ReloadNeededError)) return;
+  const reload = el("button", "reload-button", "Reload extension"); reload.type = "button"; reload.addEventListener("click", () => chrome.runtime.reload()); status.append(" ", reload);
+}
+/* A search has two steps: identify the card (choosing its version if needed), then check the stores.
+   item: { request: { term, cardId?, tcgplayerId?, game?, choices? }, status, container, onPick, onChange, onKeep }
+   Starting a new step on an item makes any earlier step on it stale, so late answers are ignored. */
+const newItem = (request, status, container) => ({ request, status, container, run: null, identity: null, results: null, onPick() {}, onChange() {}, onKeep() {} });
+function startRun(item) {
+  if (item.run?.searching) chrome.runtime.sendMessage({ type: "CANCEL_SEARCH", requestId: item.run.id }).catch(() => {});
+  item.run = { id: crypto.randomUUID(), searching: false }; return item.run;
+}
+const searchMessage = (type, item, run) => {
+  const { term, cardId, game: requestGame } = item.request;
+  return {
+    type, requestId: run.id, cardNumber: term, cardId, tcgplayerId: cardId ? null : item.request.tcgplayerId || (/^\d{5,}$/.test(term) ? term : null), game: requestGame || game.value,
+    anyPrinting: printingMode.value === "any", includeJapanese: includeJapanese.checked, includeGraded: includeGraded.checked
+  };
+};
+// Returns false when a newer step replaced this one.
+async function identifyItem(item) {
+  const term = item.request.term = String(item.request.term || "").trim(); if (!term) throw new Error("Enter a card name, number, or product code.");
+  const run = startRun(item); item.identity = item.results = null;
+  item.status.textContent = `Looking up ${term}…`;
+  let reply;
+  try { reply = await send(searchMessage("IDENTIFY_CARD", item, run)); } catch (error) { if (item.run !== run) return false; throw error; }
+  if (item.run !== run) return false;
+  if (!reply.ok) throw new Error(reply.error || "The card could not be looked up.");
+  const data = reply.data, choices = item.request.choices || data.choices;
+  if (data.needsChoice) { showPicker(item, choices); return true; }
+  item.identity = { ...data, choices };
+  item.container.replaceChildren(renderCardOverview(item.identity, () => changeVersion(item)));
+  item.status.textContent = `Found ${data.card?.name || term}.`;
+  return true;
+}
+function showPicker(item, choices, keepCurrent) {
+  item.status.textContent = `Choose the version of ${item.request.term} you want.`;
+  renderChoices(item.container, choices, card => {
+    item.request = { term: item.request.term, cardId: card.id, game: card.game, choices }; item.container.replaceChildren(); item.onPick();
+  }, keepCurrent);
+}
+function changeVersion(item) {
+  const { identity, results } = item, previous = [...item.container.childNodes], message = item.status.textContent;
+  startRun(item); item.identity = item.results = null; item.onChange();
+  showPicker(item, identity.choices, () => {
+    // Finished results come straight back; an interrupted search starts again.
+    if (!results) { item.onPick(); return; }
+    startRun(item); item.identity = identity; item.results = results; item.container.replaceChildren(...previous); item.status.textContent = message; item.onKeep();
+  });
+}
+async function searchStores(item) {
+  if (!settings.enabledStoreIds.length) throw new Error("Enable at least one store in the Stores list before searching.");
+  const run = startRun(item), name = item.identity.card?.name || item.request.term; run.searching = true;
+  const onProgress = message => {
+    if (message?.type !== "SEARCH_PROGRESS" || message.requestId !== run.id || item.run !== run) return;
+    item.status.textContent = message.pausedMs > 1000 ? `Stores are limiting requests. Waiting about ${Math.ceil(message.pausedMs / 1000)}s… (${message.done} of ${message.total} done)` : `Checked ${message.done} of ${message.total} stores for ${name}…`;
+  };
+  item.status.textContent = `Checking stores for ${name}…`;
+  chrome.runtime.onMessage.addListener(onProgress);
+  let reply;
+  try { reply = await send(searchMessage("SEARCH_CARD", item, run)); }
+  catch (error) { if (item.run !== run) return false; throw error; }
+  finally { run.searching = false; chrome.runtime.onMessage.removeListener(onProgress); }
+  if (item.run !== run) return false;
+  if (!reply.ok) throw new Error(reply.error || "Search failed.");
+  // The first step's card carries the TCGplayer details; the search only needs its identity.
+  const data = item.results = { ...reply.data, card: item.identity.card || reply.data.card, choices: item.identity.choices };
+  item.status.textContent = `Results for ${data.card ? data.card.name : data.cardNumber}`;
+  renderResults(item.container, data, () => changeVersion(item));
+  const tcgplayerId = item.request.tcgplayerId || (/^\d{5,}$/.test(item.request.term) ? item.request.term : null);
+  if (tcgplayerId && !data.card && !data.products.length) item.container.append(renderTCGplayerSingles(item.request.term, { url: `https://www.tcgplayer.com/product/${tcgplayerId}?Language=English`, image: `https://product-images.tcgplayer.com/fit-in/400x400/${tcgplayerId}.jpg` }));
+  return true;
+}
+function setSingleBusy(busy) { singleButton.disabled = busy; singleButton.textContent = busy ? "Searching…" : "Search"; }
 async function runSingle(request) {
-  lastSingle = request; singleButton.disabled = true; singleButton.textContent = "Searching…"; resultsBox.replaceChildren();
-  try { await searchCard(request, statusBox, resultsBox); } catch (error) { statusBox.textContent = `Error: ${error.message}`; }
-  finally { singleButton.disabled = false; singleButton.textContent = "Search"; }
+  if (single) startRun(single);
+  const item = single = newItem(request, statusBox, resultsBox);
+  item.onPick = () => runSingleItem(item); item.onChange = () => setSingleBusy(false);
+  resultsBox.replaceChildren(); await runSingleItem(item);
+}
+async function runSingleItem(item) {
+  setSingleBusy(true);
+  let current = true;
+  try { current = await identifyItem(item); if (current && item.identity) current = await searchStores(item); }
+  catch (error) { showError(statusBox, error); }
+  if (current && single === item) setSingleBusy(false);
 }
 form.addEventListener("submit", event => { event.preventDefault(); runSingle({ term: input.value }); });
 const filterMenu = $("#filter-menu"), filterCount = $("#filter-count");
@@ -219,25 +325,67 @@ document.addEventListener("keydown", event => { if (event.key === "Escape" && fi
 [printingMode, includeJapanese, includeGraded].forEach(control => control.addEventListener("change", async () => {
   updateFilterCount();
   await saveSettings({ searchOptions: { printing: printingMode.value, japanese: includeJapanese.checked, graded: includeGraded.checked } });
-  if (lastSingle && !singleButton.disabled && !$("#panel-single").hidden) runSingle(lastSingle);
+  if (single && !singleButton.disabled && !$("#panel-single").hidden) runSingle(single.request);
 }));
+function setMultiBusy(busy) { multiButton.disabled = busy; multiButton.textContent = busy ? "Searching…" : "Search all"; }
+// Versions are chosen for the whole list first, then the stores are searched for every card in one go.
 multiButton.addEventListener("click", async () => {
   const entries = parseReferences(multiInput.value, defaultQty.value); if (!entries.length) { multiStatus.textContent = "Add one or more card references first."; multiResults.replaceChildren(); return; }
-  multiButton.disabled = true; multiButton.textContent = "Searching…"; multiStatus.textContent = `Searching ${entries.length} reference(s)…`; multiResults.replaceChildren();
-  let found = 0, choices = 0;
-  try {
-    // One card at a time: the stores share a request limit, so running them together only triggers it sooner.
-    for (const [index, entry] of entries.entries()) {
-      multiStatus.textContent = `Searching ${index + 1} of ${entries.length}: ${entry.reference}`;
-      const section = el("section", "multi-card"), status = el("p", "hint"), result = el("div", "results");
-      section.append(el("h2", "", `${entry.reference} · Qty ${entry.quantity}`), status, result); multiResults.append(section);
-      try { const data = await searchCard({ term: entry.reference }, status, result); if (data.needsChoice) choices++; else if (data.products.length) found++; }
-      catch (error) { result.append(el("p", "empty", error.message)); }
-    }
-    multiStatus.textContent = `Finished: listings found for ${found} of ${entries.length} card reference(s).${choices ? ` ${choices} need you to choose a printing.` : ""}`;
+  batch?.items.forEach(startRun);
+  const current = batch = { items: [], identified: false, searching: false, finished: false };
+  setMultiBusy(true); multiResults.replaceChildren();
+  current.items = entries.map(entry => {
+    const section = el("section", "multi-card"), status = el("p", "hint", "Waiting…"), result = el("div", "results");
+    section.append(el("h2", "", `${entry.reference} · Qty ${entry.quantity}`), status, result); multiResults.append(section);
+    const item = newItem({ term: entry.reference }, status, result);
+    item.onPick = async () => {
+      const identified = await attempt(item, () => identifyItem(item));
+      // Once the list is being searched, a newly chosen card is searched right away.
+      if (identified && item.identity && current.searching) await searchItem(current, item); else updateBatch(current);
+    };
+    item.onChange = item.onKeep = () => updateBatch(current);
+    return item;
+  });
+  for (const [index, item] of current.items.entries()) {
+    if (batch !== current) return;
+    multiStatus.textContent = `Looking up ${index + 1} of ${entries.length}: ${item.request.term}`;
+    await attempt(item, () => identifyItem(item));
   }
-  finally { multiButton.disabled = false; multiButton.textContent = "Search all"; }
+  current.identified = true; updateBatch(current);
 });
+async function attempt(item, work) {
+  item.failed = false;
+  try { return await work(); } catch (error) { item.failed = true; showError(item.status, error); return false; }
+}
+async function searchItem(current, item) {
+  item.started = true; await attempt(item, () => searchStores(item)); updateBatch(current);
+}
+function updateBatch(current) {
+  if (batch !== current || !current.identified) return;
+  const waiting = current.items.filter(item => !item.identity && !item.failed).length;
+  if (!current.searching) {
+    if (!waiting) { searchBatch(current); return; }
+    setMultiBusy(false); multiStatus.textContent = `Choose a version for ${waiting} card(s) below. The stores are searched once all are chosen. `;
+    if (current.items.some(item => item.identity)) { const skip = el("button", "secondary", "Search without them"); skip.type = "button"; skip.addEventListener("click", () => searchBatch(current)); multiStatus.append(skip); }
+    return;
+  }
+  if (!current.finished) return;
+  const found = current.items.filter(item => item.results?.products.length).length;
+  multiStatus.textContent = `Finished: listings found for ${found} of ${current.items.length} card reference(s).${waiting ? ` ${waiting} need you to choose a version.` : ""}`;
+}
+async function searchBatch(current) {
+  if (current.searching) return;
+  current.searching = true; setMultiBusy(true);
+  // One card at a time: the stores share a request limit, so running them together only triggers it sooner.
+  for (const [index, item] of current.items.entries()) {
+    if (batch !== current) return;
+    if (!item.identity || item.started) continue;
+    multiStatus.textContent = `Searching stores for ${index + 1} of ${current.items.length}: ${item.request.term}`;
+    await searchItem(current, item);
+  }
+  if (batch !== current) return;
+  current.finished = true; setMultiBusy(false); updateBatch(current);
+}
 function renderStoreSettings() {
   storeList.replaceChildren(); const enabled = new Set(settings.enabledStoreIds);
   stores.forEach(store => {
@@ -254,7 +402,7 @@ function renderStoreSettings() {
   }); updateStoreCount();
 }
 function updateStoreCount() { storeCount.textContent = `${settings.enabledStoreIds.length} of ${stores.length} enabled`; }
-async function saveSettings(patch) { storeSettingsStatus.textContent = "Saving…"; const response = await chrome.runtime.sendMessage({ type: "SAVE_SETTINGS", settings: patch }); storeSettingsStatus.textContent = response?.ok ? "Saved." : "Could not save settings."; }
+async function saveSettings(patch) { storeSettingsStatus.textContent = "Saving…"; try { const reply = await send({ type: "SAVE_SETTINGS", settings: patch }); storeSettingsStatus.textContent = reply.ok ? "Saved." : "Could not save settings."; } catch (error) { showError(storeSettingsStatus, error); } }
 async function visitStore(store) {
   try {
     await chrome.tabs.create({ url: store.origin });
@@ -262,9 +410,9 @@ async function visitStore(store) {
     storeSettingsStatus.textContent = `Could not open ${store.name}: ${error.message}`;
   }
 }
-async function testStore(store, button) { button.disabled = true; button.textContent = "Checking…"; const result = await chrome.runtime.sendMessage({ type: "TEST_STORE", store }); setConnection(store.id, Boolean(result?.ok), result?.error); button.disabled = false; button.textContent = "Check"; }
+async function testStore(store, button) { button.disabled = true; button.textContent = "Checking…"; try { const result = await send({ type: "TEST_STORE", store }); setConnection(store.id, Boolean(result.ok), result.error); } catch (error) { showError(storeSettingsStatus, error); } button.disabled = false; button.textContent = "Check"; }
 async function loadStores() {
-  const [settingsResponse, storesResponse] = await Promise.all([chrome.runtime.sendMessage({ type: "GET_SETTINGS" }), chrome.runtime.sendMessage({ type: "GET_STORES" })]);
+  const [settingsResponse, storesResponse] = await Promise.all([send({ type: "GET_SETTINGS" }), send({ type: "GET_STORES" })]);
   if (settingsResponse?.ok) settings = { ...settings, ...settingsResponse.settings };
   if (!Array.isArray(settings.enabledStoreIds)) settings.enabledStoreIds = STORES.filter(s => s.enabled).map(s => s.id);
   const options = settings.searchOptions || {};
@@ -321,4 +469,7 @@ detectButton.addEventListener("click", () => { activatePanel("panel-detect"); ch
 $("#detect-refresh").addEventListener("click", () => checkActivePage(true));
 document.querySelectorAll(".tab").forEach(tab => tab.addEventListener("click", () => activatePanel(tab.dataset.panel)));
 chrome.tabs.onActivated?.addListener(() => { if (!$("#panel-detect").hidden) checkActivePage(false); });
-loadStores().catch(() => { renderStoreSettings(); storeSettingsStatus.textContent = "Could not load saved store selection."; });
+loadStores().catch(error => {
+  renderStoreSettings();
+  if (error instanceof ReloadNeededError) showError(statusBox, error); else storeSettingsStatus.textContent = "Could not load saved store selection.";
+});

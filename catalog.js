@@ -13,6 +13,13 @@ async function optional(url, client) {
   catch (error) { if (error.status === 404) return null; throw error; }
 }
 
+// Both databases republish TCGplayer's daily prices, always in US dollars.
+function toMarket(entries, updated = null) {
+  const prices = entries.filter(entry => entry.market != null || entry.low != null);
+  return prices.length ? { currency: "USD", updated, prices } : null;
+}
+const price = value => value == null || value === "" || !Number.isFinite(Number(value)) ? null : Number(value);
+
 /* ---------- Magic ---------- */
 
 const PROMO_TREATMENTS = {
@@ -41,7 +48,10 @@ export function toMagicCard(raw) {
     finishes: raw.finishes || [], treatments: [...treatments], language: "en",
     tcgplayerIds: [raw.tcgplayer_id, raw.tcgplayer_etched_id].filter(Boolean).map(String),
     image: images.normal || images.small || null, thumb: images.small || null,
-    released: raw.released_at || "", oracleId: raw.oracle_id || faces[0]?.oracle_id || null
+    released: raw.released_at || "", order: Date.parse(raw.released_at) || 0, oracleId: raw.oracle_id || faces[0]?.oracle_id || null,
+    type: raw.type_line || null, artist: raw.artist || null,
+    market: toMarket([["Non-foil", raw.prices?.usd], ["Foil", raw.prices?.usd_foil], ["Etched foil", raw.prices?.usd_etched]]
+      .map(([finish, value]) => ({ finish, market: price(value), low: null })))
   };
 }
 
@@ -58,6 +68,17 @@ async function magicPrintings(oracleId, client) {
     next = data?.has_more ? data.next_page : null;
   }
   return cards;
+}
+
+// Paper cards whose name contains every word, such as "Sheoldred, the Apocalypse" for "Sheoldred".
+async function magicNamesContaining(name, client) {
+  const words = fold(name).split(" ").filter(Boolean);
+  if (!words.length) return [];
+  const url = new URL("/cards/search", SCRYFALL);
+  url.searchParams.set("q", `${words.map(word => `name:"${word}"`).join(" ")} game:paper`);
+  url.searchParams.set("unique", "prints");
+  url.searchParams.set("order", "released");
+  return ((await optional(url.toString(), client))?.data || []).map(toMagicCard);
 }
 
 async function findMagic(query, client, strict) {
@@ -88,20 +109,37 @@ async function findMagic(query, client, strict) {
     let cards = printings;
     if (hints.length) { const narrowed = cards.filter(card => cardMatchesWords(card, hints)); if (narrowed.length) cards = narrowed; }
     cards = narrow(cards, query);
-    return { cards, printings, exactName };
+    const related = query.number || query.setCode || dropped ? []
+      : (await magicNamesContaining(name, client).catch(() => [])).filter(card => card.oracleId !== found.oracleId);
+    return { cards, printings, related, exactName };
   }
-  return null;
+  if (strict || query.number) return null;
+  // Too vague for one card ("Urza"), so offer every card with that name in it.
+  const partial = await magicNamesContaining(query.name, client);
+  return partial.length ? { cards: narrow(partial, query), printings: partial, exactName: false } : null;
 }
 
 /* ---------- Pokémon ---------- */
 
 async function pokemonSets(client) {
   const sets = await client.getJson(`${TCGDEX}/sets`);
-  return new Map(sets.map(set => [set.id, set]));
+  return new Map(sets.map((set, order) => [set.id, { ...set, order }]));
 }
 
 // TCGdex also lists Pokémon TCG Pocket, whose cards are digital only.
 const isDigital = brief => /\/tcgp\//.test(brief.image || "") || /^(?:[AB]\d+[a-z]?|P-[AB])-/.test(brief.id);
+
+const TCGPLAYER_FINISHES = {
+  normal: "Non-holo", holofoil: "Holo", "reverse-holofoil": "Reverse holo", "1st-edition": "1st Edition",
+  "1st-edition-holofoil": "1st Edition holo", unlimited: "Unlimited", "unlimited-holofoil": "Unlimited holo"
+};
+
+function pokemonMarket(pricing) {
+  if (!pricing) return null;
+  return toMarket(Object.entries(pricing).filter(([, value]) => value && typeof value === "object").map(([key, value]) => ({
+    finish: TCGPLAYER_FINISHES[key] || key.replace(/-/g, " "), market: price(value.marketPrice), low: price(value.lowPrice)
+  })), pricing.updated || null);
+}
 
 export function toPokemonCard(brief, sets) {
   const setId = brief.set?.id || brief.id.slice(0, -(String(brief.localId).length + 1));
@@ -115,7 +153,9 @@ export function toPokemonCard(brief, sets) {
     setCode: setId, setName: set.name, number: String(brief.localId), total: official, rarity: brief.rarity || null,
     finishes, treatments: [], language: "en",
     tcgplayerIds: [...new Set((brief.variants_detailed || []).map(variant => variant.thirdParty?.tcgplayer).filter(Boolean).map(String))],
-    image: brief.image ? `${brief.image}/high.webp` : null, thumb: brief.image ? `${brief.image}/low.webp` : null
+    image: brief.image ? `${brief.image}/high.webp` : null, thumb: brief.image ? `${brief.image}/low.webp` : null,
+    order: set.order || 0, type: [brief.stage, ...(brief.types || []), brief.hp && `${brief.hp} HP`].filter(Boolean).join(" · ") || null,
+    artist: brief.illustrator || null, market: pokemonMarket(brief.pricing?.tcgplayer)
   };
 }
 
@@ -143,15 +183,19 @@ async function findPokemon(query, client, strict) {
     // In auto mode a partial hit ("Lightning" for "Lightning Bolt") is more likely the wrong game.
     if (strict && !same.length && dropped) continue;
     let cards = same.length ? same : all;
+    let related = same.length && !query.number ? all.filter(card => !same.includes(card)) : [];
     const hints = words.slice(words.length - dropped).flatMap(word => fold(word).split(" ")).filter(Boolean);
-    if (hints.length) { const narrowed = cards.filter(card => cardMatchesWords(card, hints)); if (narrowed.length) cards = narrowed; }
+    if (hints.length) {
+      const narrowed = cards.filter(card => cardMatchesWords(card, hints)); if (narrowed.length) cards = narrowed;
+      related = related.filter(card => cardMatchesWords(card, hints));
+    }
     if (query.number) {
       // A stated number must exist; otherwise this is a card the database doesn't have (often Japanese).
       cards = (same.length ? same : all).filter(card => numbersAgree(card.number, query.number)
         && (!query.total || !card.total || !/^\d+$/.test(query.total) || !/^\d+$/.test(card.number) || Number(card.total) === Number(query.total)));
       if (!cards.length) return null;
     }
-    return { cards: narrow(cards, query), printings: same.length ? same : all, exactName: same.length > 0 };
+    return { cards: narrow(cards, query), printings: same.length ? same : all, related, exactName: same.length > 0 };
   }
   return null;
 }
@@ -177,13 +221,14 @@ function typedCard(query, game) {
 }
 
 /**
- * @returns {status: "one"|"many"|"typed"|"code", cards, printings, notice}
+ * @returns {status: "one"|"many"|"typed"|"code", cards, printings, related, notice}
+ * printings: every version of the card. related: other cards whose names contain what was typed.
  */
 export async function resolveCard(raw, game = "any", client = catalogClient) {
   const query = parseQuery(raw, game);
   const codeGame = game === "gundam" || game === "onepiece";
   if (codeGame || (game === "any" && isProductCode(query.raw))) {
-    return { status: "code", printings: [], notice: null, cards: [{ ...typedCard(query, "code"), code: query.raw, name: query.raw, searchName: query.raw }] };
+    return { status: "code", printings: [], related: [], notice: null, cards: [{ ...typedCard(query, "code"), code: query.raw, name: query.raw, searchName: query.raw }] };
   }
   const wantMagic = query.game !== "pokemon", wantPokemon = query.game !== "magic" && !(query.setCode && query.number);
   const strict = query.game === "any";
@@ -193,22 +238,29 @@ export async function resolveCard(raw, game = "any", client = catalogClient) {
   ]);
   let found = outcomes.map(outcome => outcome.status === "fulfilled" ? outcome.value : null).filter(Boolean);
   if (found.some(item => item.exactName)) found = found.filter(item => item.exactName);
-  const cards = found.flatMap(item => item.cards), printings = found.flatMap(item => item.printings);
+  const cards = found.flatMap(item => item.cards), printings = found.flatMap(item => item.printings), related = found.flatMap(item => item.related || []);
   if (!cards.length) {
     const down = outcomes.some(outcome => outcome.status === "rejected");
     const typedGame = query.game === "any" ? "any" : query.game;
     return {
-      status: "typed", printings: [], cards: [typedCard(query, typedGame)],
+      status: "typed", printings: [], related: [], cards: [typedCard(query, typedGame)],
       notice: down ? "The card database could not be reached, so listings are matched only on what you typed."
         : "This card wasn't found in the card database, so listings are matched only on what you typed."
     };
   }
-  if (cards.length === 1) return { status: "one", cards: [await complete(cards[0], client)], printings, notice: null };
-  return { status: "many", cards, printings, notice: null };
+  if (cards.length === 1) return { status: "one", cards: [await complete(cards[0], client)], printings, related, notice: null };
+  return { status: "many", cards, printings, related, notice: null };
 }
 
 async function complete(card, client) {
   return card.game === "pokemon" ? pokemonDetail(card, client, await pokemonSets(client)) : card;
+}
+
+// One card with its TCGplayer prices, for a closer look while choosing.
+export async function loadDetails(id, client = catalogClient) {
+  const key = id.slice(id.indexOf(":") + 1);
+  if (id.startsWith("magic:")) return toMagicCard(await client.getJson(`${SCRYFALL}/cards/${encodeURIComponent(key)}`));
+  return toPokemonCard(await client.getJson(`${TCGDEX}/cards/${encodeURIComponent(key)}`), await pokemonSets(client));
 }
 
 // Loads a printing the user picked, plus every other printing it could be confused with.
