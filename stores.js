@@ -12,7 +12,8 @@ export const STORES = [
   { id: "emmetts-toystop", name: "Emmett's ToyStop & Hobby Shop", origin: "https://emmettstoystop.com", platform: "shopify", enabled: true },
   { id: "rednails-2", name: "Rednails 2", origin: "https://www.rednails2.com", platform: "shopify", enabled: true },
   { id: "chonky-collectibles", name: "Chonky Collectibles", origin: "https://chonkycollectibles.com", platform: "shopify", enabled: true },
-  { id: "sequence-gaming", name: "Sequence Gaming", origin: "https://www.sequencecomics.ca", platform: "shopify", enabled: true },
+  // Site returned HTTP 410 (gone) in December 2026 and no replacement shop was found.
+  { id: "sequence-gaming", name: "Sequence Gaming", origin: "https://www.sequencecomics.ca", platform: "shopify", enabled: false, closed: true },
   { id: "legendary-collectables", name: "Legendary Collectables", origin: "https://legendarycollectables.com", platform: "shopify", enabled: true },
   { id: "red-riot-games", name: "Red Riot Games", origin: "https://redriotgames.ca", platform: "shopify", enabled: true },
   { id: "straw-hat-store", name: "The Straw Hat Store", origin: "https://www.thestrawhat.ca", platform: "shopify", enabled: true },

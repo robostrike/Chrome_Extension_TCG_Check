@@ -24,6 +24,15 @@
       </form>
       <div id="store-settings-status" class="store-settings-status" aria-live="polite"></div>
     </details>
+    <fieldset class="search-options">
+      <legend>Search options</legend>
+      <label for="printing-mode">Which printing</label>
+      <select id="printing-mode"><option value="exact">Exact printing</option><option value="any">Cheapest of any printing</option></select>
+      <div class="filter-row">
+        <label class="check"><input id="include-japanese" type="checkbox"> Include Japanese</label>
+        <label class="check"><input id="include-graded" type="checkbox"> Include graded</label>
+      </div>
+    </fieldset>
     <nav class="tabs" role="tablist" aria-label="Search mode">
       <button class="tab active" id="tab-single" role="tab" aria-selected="true" aria-controls="panel-single" data-panel="panel-single">Single</button>
       <button class="tab" id="tab-multiple" role="tab" aria-selected="false" aria-controls="panel-multiple" data-panel="panel-multiple">Multiple</button>
@@ -31,15 +40,15 @@
     <section id="panel-single" class="tab-panel" role="tabpanel" aria-labelledby="tab-single">
       <form id="search-form" class="search-panel">
         <label for="game">Trading card game</label>
-        <select id="game"><option value="any">Auto / Any TCG</option><option value="gundam">Gundam Card Game</option><option value="pokemon">Pokémon</option><option value="onepiece">One Piece Card Game</option><option value="magic">Magic: The Gathering</option></select>
+        <select id="game"><option value="any">Auto / Any TCG</option><option value="magic">Magic: The Gathering</option><option value="pokemon">Pokémon</option><option value="gundam">Gundam Card Game</option><option value="onepiece">One Piece Card Game</option></select>
         <label class="visually-hidden" for="card-number">Card name, number, or product code</label>
-        <div class="search-row"><input id="card-number" type="text" placeholder="Card name + set/series, or number" maxlength="100" autocomplete="off"><button id="search-button" type="submit">Search</button></div>
+        <div class="search-row"><input id="card-number" type="text" placeholder="Charizard ex 199/165 or DMU-107" maxlength="150" autocomplete="off"><button id="search-button" type="submit">Search</button></div>
       </form>
       <section id="status" class="status" aria-live="polite">Enter a card name or number to compare listings.</section>
       <section id="results" class="results" aria-live="polite"></section>
     </section>
     <section id="panel-multiple" class="tab-panel" role="tabpanel" aria-labelledby="tab-multiple" hidden>
-      <div class="search-panel"><label for="multi-list">Card references (one per line; optional x quantity)</label><textarea id="multi-list" placeholder="Charizard ex x2&#10;GD06-066&#10;Pikachu 025/198"></textarea><div class="multi-options"><label for="default-qty">Default quantity</label><input id="default-qty" type="number" min="1" value="1"><button id="multi-search-button" type="button">Search all</button></div></div>
+      <div class="search-panel"><label for="multi-list">Card references (one per line; optional x quantity)</label><textarea id="multi-list" placeholder="Charizard ex 199/165 x2&#10;Sheoldred, the Apocalypse (DMU) 107&#10;GD06-066"></textarea><div class="multi-options"><label for="default-qty">Default quantity</label><input id="default-qty" type="number" min="1" value="1"><button id="multi-search-button" type="button">Search all</button></div></div>
       <section id="multi-status" class="status" aria-live="polite">Search multiple card names, collector numbers, or product codes.</section><section id="multi-results" class="results" aria-live="polite"></section>
     </section>
     <section id="panel-detect" class="tab-panel" role="tabpanel" aria-label="Auto-detect card" hidden><div class="detect-panel"><h2>Card on this page</h2><p id="detect-status" class="status" aria-live="polite">Click Auto-detect to identify a card and search it.</p><button id="detect-refresh" class="secondary" type="button">Detect and search again</button></div></section>

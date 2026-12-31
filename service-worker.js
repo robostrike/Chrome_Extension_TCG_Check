@@ -1,104 +1,153 @@
 import { STORES } from "./stores.js";
 import { searchShopifyStore } from "./adapters/shopify.js";
 import { normalizeCardNumber } from "./matching.js";
+import { loadByTcgplayerId, loadCard, resolveCard } from "./catalog.js";
+import { storeClient } from "./http.js";
+import { bestPrices } from "./pricing.js";
 
 const DEFAULT_STORE_IDS = STORES.filter(store => store.enabled).map(store => store.id);
-chrome.runtime.onInstalled.addListener(async () => {
-  if (chrome.sidePanel) {
-    try { await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }); }
-    catch (error) { console.warn("Side panel setup failed:", error); }
-  }
-  const existing = await chrome.storage.local.get(["settings", "recentSearches"]);
-  const settings = { ...(existing.settings || {}) };
+
+// Adds built-in stores the user has never seen, without re-enabling ones they switched off.
+function withStoreDefaults(saved = {}) {
+  const settings = { ...saved };
+  if (!Array.isArray(settings.customStores)) settings.customStores = [];
   if (!Array.isArray(settings.enabledStoreIds)) settings.enabledStoreIds = [...DEFAULT_STORE_IDS];
-  else settings.enabledStoreIds = [...new Set([...settings.enabledStoreIds, ...DEFAULT_STORE_IDS])];
-  await chrome.storage.local.set({ settings, recentSearches: existing.recentSearches || [] });
+  else if (!Array.isArray(settings.knownStoreIds)) settings.enabledStoreIds = [...new Set([...settings.enabledStoreIds, ...DEFAULT_STORE_IDS])];
+  else settings.enabledStoreIds = [...new Set([...settings.enabledStoreIds, ...DEFAULT_STORE_IDS.filter(id => !settings.knownStoreIds.includes(id))])];
+  const closed = new Set(STORES.filter(store => store.closed).map(store => store.id));
+  settings.enabledStoreIds = settings.enabledStoreIds.filter(id => !closed.has(id));
+  settings.knownStoreIds = STORES.map(store => store.id);
+  return settings;
+}
+
+chrome.runtime.onInstalled.addListener(async () => {
+  const existing = await chrome.storage.local.get({ settings: {}, recentSearches: [] });
+  await chrome.storage.local.set({ settings: withStoreDefaults(existing.settings), recentSearches: existing.recentSearches });
 });
 if (chrome.sidePanel) chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 
-async function getStores() {
+async function getSettings() {
   const saved = await chrome.storage.local.get({ settings: {} });
-  const customStores = Array.isArray(saved.settings.customStores) ? saved.settings.customStores : [];
-  return [...STORES, ...customStores];
+  return withStoreDefaults(saved.settings);
 }
+async function getStores() {
+  return [...STORES, ...(await getSettings()).customStores];
+}
+
 async function probeStore(store) {
+  if (store.closed) return { ok: false, error: "This store's website has closed." };
   if (store.platform !== "shopify") return { ok: false, error: "Only Shopify storefront search is supported." };
   try {
     const url = new URL("/search/suggest.json", store.origin);
     url.searchParams.set("q", "tcg");
     url.searchParams.set("resources[type]", "product");
     url.searchParams.set("resources[limit]", "1");
-    const response = await fetch(url, { headers: { Accept: "application/json" }, credentials: "omit", signal: AbortSignal.timeout(8000) });
-    if (!response.ok) return { ok: false, error: `Store returned HTTP ${response.status}.` };
-    const data = await response.json();
-    if (!data?.resources?.results || !Array.isArray(data.resources.results.products)) {
+    const data = await storeClient.getJson(url);
+    if (!Array.isArray(data?.resources?.results?.products)) {
       return { ok: false, error: "Store is reachable, but Shopify product search is unavailable." };
     }
     return { ok: true, error: "Shopify product search is reachable." };
   } catch (error) {
-    return { ok: false, error: error.name === "TimeoutError" ? "Connection timed out." : (error.message || "Connection failed.") };
+    return { ok: false, error: describeError(error) };
   }
 }
-async function searchAllStores(rawReference, game = "any") {
-  const cardNumber = normalizeCardNumber(rawReference);
-  if (!cardNumber || cardNumber.length > 100) throw new Error("Enter a search term (maximum 100 characters).");
-  const saved = await chrome.storage.local.get({ settings: {} });
-  const enabledIds = Array.isArray(saved.settings.enabledStoreIds)
-    ? new Set(saved.settings.enabledStoreIds)
-    : new Set(DEFAULT_STORE_IDS);
-  const stores = await getStores();
-  const activeStores = stores.filter(store => store.enabled !== false && enabledIds.has(store.id));
+
+const describeError = error => error.name === "TimeoutError" ? "Connection timed out." : (error.message || "Connection failed.");
+
+// Works out which printing to look for. Returns choices instead when several fit.
+async function identify(message) {
+  if (message.cardId) {
+    const { card, printings } = await loadCard(message.cardId);
+    return { status: "one", cards: [card], printings, notice: null };
+  }
+  if (message.tcgplayerId && message.game !== "pokemon") {
+    const found = await loadByTcgplayerId(message.tcgplayerId).catch(() => null);
+    if (found) return { status: "one", cards: [found.card], printings: found.printings, notice: null };
+  }
+  return resolveCard(message.cardNumber, message.game || "any");
+}
+
+async function searchAllStores(message) {
+  const query = String(message.cardNumber || "").trim();
+  if ((!query && !message.cardId) || query.length > 150) throw new Error("Enter a search term (maximum 150 characters).");
+  const settings = await getSettings();
+  const enabledIds = new Set(settings.enabledStoreIds);
+  const activeStores = [...STORES, ...settings.customStores].filter(store => !store.closed && store.enabled !== false && enabledIds.has(store.id));
   if (!activeStores.length) throw new Error("Enable at least one supported store before searching.");
+
+  const identity = await identify(message);
+  const label = query || identity.cards[0].name;
+  const base = { cardNumber: label, searchedAt: new Date().toISOString(), notice: identity.notice, stores: [], products: [], variants: [], best: [], hidden: { japanese: 0, graded: 0 } };
+
+  const oneName = new Set(identity.cards.map(card => `${card.game}:${card.name.toLowerCase()}`)).size === 1;
+  if (identity.status === "many" && !(message.anyPrinting && oneName)) return { ...base, needsChoice: true, cards: identity.cards };
+
+  const card = identity.cards[0];
+  const widen = message.anyPrinting && card.id;
+  const target = {
+    cards: widen ? [card, ...identity.printings.filter(item => item.id !== card.id && item.game === card.game)] : [card],
+    siblings: identity.printings.filter(item => item.game === card.game),
+    anyPrinting: Boolean(widen), includeJapanese: Boolean(message.includeJapanese), includeGraded: Boolean(message.includeGraded)
+  };
+
+  let done = 0;
   const outcomes = await Promise.all(activeStores.map(async store => {
+    const outcome = { storeId: store.id, storeName: store.name, ok: false, products: [], searchUrl: `${store.origin}/search?q=${encodeURIComponent(card.searchName)}` };
     try {
       const permission = await chrome.permissions.contains({ origins: [`${new URL(store.origin).origin}/*`] });
-      if (!permission) return { storeId: store.id, storeName: store.name, ok: false, products: [], error: "Host permission has not been granted." };
-      if (store.platform === "shopify") {
-        const products = await searchShopifyStore(store, cardNumber, game);
-        return { storeId: store.id, storeName: store.name, ok: true, products };
-      }
-      return { storeId: store.id, storeName: store.name, ok: false, products: [], error: "This store adapter is not supported." };
+      if (!permission) return { ...outcome, error: "Host permission has not been granted." };
+      if (store.platform !== "shopify") return { ...outcome, error: "This store adapter is not supported." };
+      return { ...outcome, ok: true, ...await searchShopifyStore(store, target) };
     } catch (error) {
-      return { storeId: store.id, storeName: store.name, ok: false, products: [], error: error.message };
+      return { ...outcome, error: describeError(error) };
+    } finally {
+      done++;
+      chrome.runtime.sendMessage({ type: "SEARCH_PROGRESS", requestId: message.requestId, done, total: activeStores.length, pausedMs: storeClient.pausedForMs() }).catch(() => {});
     }
   }));
+
   const products = outcomes.flatMap(outcome => outcome.products || []);
-  const variants = products.flatMap(product => (product.variants || [])
-    .filter(variant => Number.isFinite(variant.price))
-    .map(variant => ({ ...variant, storeName: product.storeName, storeId: product.storeId,
-      productTitle: product.title, productUrl: product.url,
-      currency: product.currency || "Currency not reported", available: variant.available })));
-  variants.sort((a, b) => a.available !== b.available ? (a.available ? -1 : 1) : a.price - b.price);
+  const { variants, best } = bestPrices(products);
+  const hidden = { japanese: 0, graded: 0 };
+  for (const outcome of outcomes) for (const key of Object.keys(hidden)) hidden[key] += outcome.hidden?.[key] || 0;
+
+  const recentKey = normalizeCardNumber(label);
   const recent = await chrome.storage.local.get({ recentSearches: [] });
-  const nextRecent = [{ cardNumber, searchedAt: new Date().toISOString() },
-    ...recent.recentSearches.filter(item => item.cardNumber !== cardNumber)].slice(0, 10);
-  await chrome.storage.local.set({ recentSearches: nextRecent });
-  return { cardNumber, searchedAt: new Date().toISOString(), stores: outcomes, products, variants };
+  await chrome.storage.local.set({
+    recentSearches: [{ cardNumber: recentKey, searchedAt: base.searchedAt }, ...recent.recentSearches.filter(item => item.cardNumber !== recentKey)].slice(0, 10)
+  });
+  return { ...base, card: card.typed ? null : card, anyPrinting: target.anyPrinting, stores: outcomes, products, variants, best, hidden };
 }
+
+// A throttled search can outlast Chrome's 30-second idle limit for service workers.
+async function keepAlive(work) {
+  const timer = setInterval(() => chrome.runtime.getPlatformInfo().catch(() => {}), 20000);
+  try { return await work; } finally { clearInterval(timer); }
+}
+
+let settingsWrite = Promise.resolve();
+function saveSettings(patch) {
+  settingsWrite = settingsWrite.catch(() => {}).then(async () => chrome.storage.local.set({ settings: { ...await getSettings(), ...patch } }));
+  return settingsWrite;
+}
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type === "SEARCH_CARD") {
-    searchAllStores(message.cardNumber, message.game).then(data => sendResponse({ ok: true, data })).catch(error => sendResponse({ ok: false, error: error.message }));
+    keepAlive(searchAllStores(message)).then(data => sendResponse({ ok: true, data })).catch(error => sendResponse({ ok: false, error: describeError(error) }));
     return true;
   }
   if (message?.type === "GET_SETTINGS") {
-    Promise.all([chrome.storage.local.get({ settings: {} }), chrome.storage.local.get({ recentSearches: [] })])
-      .then(([saved, recent]) => {
-        const settings = { ...saved.settings };
-        if (!Array.isArray(settings.enabledStoreIds)) settings.enabledStoreIds = [...DEFAULT_STORE_IDS];
-        else settings.enabledStoreIds = [...new Set([...settings.enabledStoreIds, ...DEFAULT_STORE_IDS])];
-        if (!Array.isArray(settings.customStores)) settings.customStores = [];
-        sendResponse({ ok: true, settings, recentSearches: recent.recentSearches });
-      }).catch(() => sendResponse({ ok: false }));
+    Promise.all([getSettings(), chrome.storage.local.get({ recentSearches: [] })])
+      .then(([settings, recent]) => sendResponse({ ok: true, settings, recentSearches: recent.recentSearches }))
+      .catch(() => sendResponse({ ok: false }));
     return true;
   }
   if (message?.type === "SAVE_SETTINGS") {
-    chrome.storage.local.get({ settings: {} }).then(saved =>
-      chrome.storage.local.set({ settings: { ...saved.settings, ...message.settings } })
-    ).then(() => sendResponse({ ok: true })).catch(() => sendResponse({ ok: false }));
+    saveSettings(message.settings).then(() => sendResponse({ ok: true })).catch(() => sendResponse({ ok: false }));
     return true;
   }
   if (message?.type === "TEST_STORE") {
-    probeStore(message.store).then(result => sendResponse(result)).catch(error => sendResponse({ ok: false, error: error.message }));
+    probeStore(message.store).then(sendResponse).catch(error => sendResponse({ ok: false, error: error.message }));
     return true;
   }
   if (message?.type === "GET_STORES") {

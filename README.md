@@ -1,30 +1,40 @@
-# TCG Price Checker v2
+# TCG Price Checker v3
 
 A local Chrome Manifest V3 extension for manual and automatic trading-card price comparison.
 
-## Included retailers
+## How a search works
 
-- KanZenGames — Shopify Ajax adapter
-- Untouchables — Shopify Ajax adapter
+1. `query.js` reads what you typed: `Charizard ex 199/165`, `DMU-107`, `Sheoldred, the Apocalypse (DMU) 107`, or just a name.
+2. `catalog.js` finds the printing in a card database: Scryfall for Magic, TCGdex for Pokémon. If several fit, you choose from pictures.
+3. `adapters/shopify.js` searches each enabled store with wording specific to that printing.
+4. `listing.js` reads each result into set, number, finish, language, grade and product type.
+5. `matching.js` labels it:
+   - **Exact**: TCGplayer ID, or name with set and number, agree.
+   - **Likely**: the details agree but something is missing.
+   - **Needs review**: only part of it could be checked.
 
-## Supported game modes
+Only exact, in-stock listings can become a "Lowest" price, and each finish is priced separately.
+Gundam and One Piece are matched on the printed product code, without a card database. Alternate arts share a code, so check the version.
 
-- Auto / Any TCG
-- Gundam Card Game
-- Pokémon
-- One Piece Card Game
-- Magic: The Gathering
+## Search options
 
-The game selector is currently a search-mode hint/UI choice. The store search is based on the exact text entered. It does not use an authoritative card database.
+- **Which printing**: the exact printing (default), or the cheapest of any printing.
+- **Include Japanese** and **Include graded**: off by default. The results say how many listings were hidden.
+
+Japanese Pokémon sets use their own numbers. To match one exactly, turn on the filter and type its number, such as `Charizard ex 201/165`.
+
+## Stores
+
+Stores are listed in `stores.js`. As of December 2026, Sequence Gaming's website is closed, and Rednails 2 blocked automated searches in testing. The results link to a blocked store's own search page.
 
 ## Windows installation
 
-1. Download and extract `tcg-price-checker-v2.zip`.
+1. Download and extract `tcg-price-checker.zip`.
 2. Open Google Chrome.
 3. Visit `chrome://extensions`.
 4. Turn on **Developer mode**.
 5. Click **Load unpacked**.
-6. Select the extracted `tcg-price-checker-v2` folder (the folder containing `manifest.json`).
+6. Select the extracted `tcg-price-checker` folder (the folder containing `manifest.json`).
 7. Pin **TCG Price Checker** from Chrome's Extensions menu.
 8. Visit a supported store product page, or click the extension icon and enter a card number such as `GD06-066`.
 
@@ -33,7 +43,7 @@ The game selector is currently a search-mode hint/UI choice. The store search is
 1. Open `stores.js`.
 2. Add a record with a unique `id`, display `name`, `origin`, `platform: "shopify"`, and `enabled: true`.
 3. Add that domain to `host_permissions` in `manifest.json`.
-4. Add that domain to the `matches` array in `manifest.json` and `STORE_HOSTS` in `content.js` if automatic page detection is wanted.
+4. Add that domain to the `matches` array in `manifest.json` if automatic page detection is wanted.
 5. Reload the extension from `chrome://extensions`.
 
 Example:
@@ -61,12 +71,17 @@ A store may block or customize these endpoints. If so, it needs a custom adapter
 
 - Shopify Ajax API is not guaranteed to be enabled on every Shopify storefront or custom storefront.
 - Product search can omit products that the retailer's search index does not return.
-- Exact card-number matching is intentionally conservative; product names, variants, finishes and conditions still need human review.
+- Shopify search returns at most 10 products per request, so "any printing" can miss some versions of heavily reprinted cards.
 - Price comparison does not yet normalize CAD/USD, shipping, taxes, coupons, or condition.
 - A variant named "Default" is not proof of Near Mint or any other condition.
 - The extension does not buy products, add to cart, log in, or access customer information.
 - Use reasonable request rates and comply with retailer terms and applicable laws.
 - The included stores are starter examples, not an endorsement or guarantee of retailer API behavior.
+- Stores share a request limit. After an HTTP 429, all store requests pause, then each is retried once.
+
+## Tests
+
+Run `npm test` (Node 20 or later). The fixtures are real store results, so add an example there when a store's format is misread.
 
 ## Debugging
 
