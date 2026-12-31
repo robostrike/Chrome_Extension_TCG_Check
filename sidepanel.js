@@ -104,6 +104,15 @@ function renderMarket(card) {
 function cardFacts(card) {
   return [printingLabel(card), [card.rarity, ...card.treatments].filter(Boolean).join(" · "), card.type, card.artist && `Art by ${card.artist}`].filter(Boolean).map(text => el("p", "overview-meta", text));
 }
+// One line of prices that opens TCGplayer; the enlarged view has the full breakdown.
+function tcgplayerLink(card, url, direct, showPrices) {
+  const link = el("a", "tcgplayer-link"); link.href = url; link.target = "_blank"; link.rel = "noopener noreferrer";
+  const prices = showPrices ? card?.market?.prices || [] : [];
+  if (!prices.length) { link.textContent = direct ? "View on TCGplayer ↗" : "Search TCGplayer ↗"; return link; }
+  link.textContent = `TCGplayer (USD): ${prices.map(entry => `${entry.finish} ${entry.market != null ? money(entry.market, "USD") : `from ${money(entry.low, "USD")}`}`).join(" · ")} ↗`;
+  link.title = "TCGplayer prices in US dollars, refreshed about once a day. Opens TCGplayer.";
+  return link;
+}
 // The card itself, shown before and above the store listings so it can be reviewed while they load.
 function renderCardOverview(data, changeVersion) {
   const { card, products = [], choices } = data, known = getTCGplayerCard(data.cardNumber), first = products[0];
@@ -114,11 +123,11 @@ function renderCardOverview(data, changeVersion) {
     imageLink.append(cardPicture(sources, "overview-image", `Card image for ${card?.name || data.cardNumber}`)); overview.append(imageLink);
   }
   const details = el("div", "overview-details");
-  details.append(el("div", "overview-label", card ? data.anyPrinting ? "Any printing of" : "Searching for this printing" : "Matched on your text"), el("h2", "overview-title", card?.name || first?.title || data.cardNumber));
-  if (card && !data.anyPrinting) details.append(...cardFacts(card), renderMarket(card));
+  details.append(el("h2", "overview-title", card?.name || first?.title || data.cardNumber));
+  details.append(el("p", "overview-meta", !card ? "Matched on your text" : data.anyPrinting ? "Any printing" : [printingLabel(card), card.rarity, ...card.treatments].filter(Boolean).join(" · ")));
   if (data.notice) details.append(el("p", "overview-note", data.notice));
-  const actions = el("div", "overview-actions"), link = el("a", "tcgplayer-link", known || card?.tcgplayerIds?.length ? "View on TCGplayer ↗" : "Search TCGplayer ↗");
-  link.href = url; link.target = "_blank"; link.rel = "noopener noreferrer"; actions.append(link);
+  const actions = el("div", "overview-actions");
+  actions.append(tcgplayerLink(card, url, Boolean(known || card?.tcgplayerIds?.length), !data.anyPrinting));
   const others = (choices?.cards.length || 0) + (choices?.related.length || 0);
   if (changeVersion && card && !data.anyPrinting && others > 1) {
     const change = el("button", "secondary change-version", `Change version (${others})`); change.type = "button"; change.addEventListener("click", changeVersion); actions.append(change);
