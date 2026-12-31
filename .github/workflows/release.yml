@@ -1,0 +1,28 @@
+# Publishes a download whenever the version in manifest.json changes on main.
+name: Release
+on:
+  push:
+    branches: [main]
+    paths: [manifest.json]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: release
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm test
+      - name: Publish the version if it is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(jq -r .version manifest.json)"
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "Version $version is already published."
+            exit 0
+          fi
+          git archive --format=zip --prefix=tcg-price-checker/ -o tcg-price-checker.zip HEAD
+          gh release create "v$version" tcg-price-checker.zip install.bat --target "$GITHUB_SHA" --title "TCG Price Checker $version" --generate-notes \
+            --notes "**Windows:** download and run \`install.bat\`, both to install and to update. **Other computers:** use \`tcg-price-checker.zip\`. Steps are in the [README](https://github.com/$GITHUB_REPOSITORY#install-or-update)."

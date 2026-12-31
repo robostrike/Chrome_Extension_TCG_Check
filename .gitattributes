@@ -1,0 +1,15 @@
+*.bat text eol=crlf
+
+# Left out of the download: only the files the extension runs on are included.
+/.github export-ignore
+/.vscode export-ignore
+/.gitattributes export-ignore
+/tests export-ignore
+/tools export-ignore
+/install.bat export-ignore
+/package.json export-ignore
+/upgrades.md export-ignore
+/design.afdesign export-ignore
+/popup.html export-ignore
+/popup.css export-ignore
+/popup.js export-ignore

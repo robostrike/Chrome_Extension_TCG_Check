@@ -2,6 +2,7 @@ import { countRarities, filterCards, groupBySet } from "./choices.js";
 import { checkReply, ReloadNeededError } from "./protocol.js";
 import { findProductCode, parseReferences } from "./query.js";
 import { STORES } from "./stores.js";
+import { cleanOrigin, readStoreList, writeStoreList } from "./storelist.js";
 import { getTCGplayerCard, getTCGplayerCardByProductId } from "./tcgplayer.js";
 const $ = selector => document.querySelector(selector);
 const form = $("#search-form"), input = $("#card-number"), game = $("#game"), singleButton = $("#search-button"), statusBox = $("#status"), resultsBox = $("#results");
@@ -441,7 +442,38 @@ async function loadStores() {
   stores = (storesResponse?.stores || STORES).map(store => ({ ...store, custom: !STORES.some(s => s.id === store.id) }));
   renderStoreSettings();
 }
-function cleanOrigin(value) { const url = new URL(value); if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash) throw new Error("Enter only an HTTPS store homepage, such as https://example.com"); return url.origin; }
+$("#save-stores").addEventListener("click", () => {
+  const link = el("a"); link.href = URL.createObjectURL(new Blob([writeStoreList(stores, settings.enabledStoreIds)], { type: "application/json" })); link.download = "tcg-price-checker-stores.json"; link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000); storeSettingsStatus.textContent = "Store list saved to your downloads.";
+});
+const storeFile = $("#store-file"), storeImport = $("#store-import");
+$("#load-stores").addEventListener("click", () => storeFile.click());
+storeFile.addEventListener("change", async () => {
+  const [file] = storeFile.files; if (!file) return;
+  storeImport.replaceChildren();
+  try { showStoreImport(readStoreList(await file.text(), stores)); } catch (error) { storeSettingsStatus.textContent = error.message; }
+  storeFile.value = "";
+});
+// Shows what a list would change before applying it, since it may come from someone else.
+function showStoreImport(plan) {
+  storeSettingsStatus.textContent = "";
+  const enabled = new Set(settings.enabledStoreIds), on = plan.enable.filter(id => !enabled.has(id)).length, off = plan.disable.filter(id => enabled.has(id)).length;
+  if (!plan.added.length && !on && !off) { storeSettingsStatus.textContent = "Your stores already match that list."; return; }
+  const apply = el("button", "", "Use this list"), cancel = el("button", "secondary", "Cancel"), actions = el("div", "import-actions"); apply.type = cancel.type = "button";
+  const items = el("ul"); items.append(...plan.added.map(store => el("li", "", `Add ${store.name} (${new URL(store.origin).hostname})`)), ...(on ? [el("li", "", `Turn on ${on} store(s)`)] : []), ...(off ? [el("li", "", `Turn off ${off} store(s)`)] : []), ...(plan.skipped ? [el("li", "", `Skip ${plan.skipped} entry(s) without a valid address`)] : []));
+  cancel.addEventListener("click", () => storeImport.replaceChildren());
+  apply.addEventListener("click", async () => {
+    apply.disabled = true;
+    try {
+      if (plan.added.length && !await chrome.permissions.request({ origins: plan.added.map(store => `${store.origin}/*`) })) throw new Error("Permission was not granted, so nothing was changed.");
+      const added = plan.added.map(store => ({ id: `custom-${crypto.randomUUID()}`, name: store.name, origin: store.origin, platform: "shopify", enabled: true, custom: true }));
+      const selected = new Set([...settings.enabledStoreIds, ...plan.enable, ...added.filter((_, index) => plan.added[index].enabled).map(store => store.id)]); plan.disable.forEach(id => selected.delete(id));
+      settings = { ...settings, customStores: [...(settings.customStores || []), ...added], enabledStoreIds: [...selected] }; stores.push(...added);
+      await saveSettings({ customStores: settings.customStores, enabledStoreIds: settings.enabledStoreIds }); renderStoreSettings(); storeImport.replaceChildren();
+    } catch (error) { storeSettingsStatus.textContent = error.message; apply.disabled = false; }
+  });
+  actions.append(cancel, apply); storeImport.replaceChildren(el("strong", "", "This list will:"), items, actions);
+}
 addStoreForm.addEventListener("submit", async event => {
   event.preventDefault(); addStoreButton.disabled = true;
   try {
@@ -491,6 +523,7 @@ detectButton.addEventListener("click", () => { activatePanel("panel-detect"); ch
 $("#detect-refresh").addEventListener("click", () => checkActivePage(true));
 document.querySelectorAll(".tab").forEach(tab => tab.addEventListener("click", () => activatePanel(tab.dataset.panel)));
 chrome.tabs.onActivated?.addListener(() => { if (!$("#panel-detect").hidden) checkActivePage(false); });
+send({ type: "GET_UPDATE" }).then(reply => { if (reply.data) { $("#update-version").textContent = `Version ${reply.data} is available.`; $("#update-notice").hidden = false; } }).catch(() => { /* Checked again next time. */ });
 send({ type: "GET_RATE" }).then(reply => { usdToCad = reply.data || null; }).catch(() => { /* Prices stay in US dollars. */ });
 loadStores().catch(error => {
   renderStoreSettings();

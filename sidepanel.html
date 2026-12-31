@@ -12,6 +12,7 @@
       <div><div class="eyebrow">MULTI-STORE PRICE SEARCH</div><h1>TCG Price Checker</h1></div>
       <div class="header-actions"><button id="detect-button" class="secondary detect-button" type="button" aria-pressed="false">Auto-detect</button><span class="version">V3</span></div>
     </header>
+    <div id="update-notice" class="update-notice" hidden><span id="update-version"></span> <a href="https://github.com/robostrike/Chrome_Extension_TCG_Check#install-or-update" target="_blank" rel="noopener noreferrer">How to update ↗</a></div>
     <details class="store-settings">
       <summary>Stores <span id="store-count" class="store-count"></span></summary>
       <p class="hint">Green means Shopify search responded. Red means it could not connect or Shopify search is unavailable.</p>
@@ -22,6 +23,8 @@
         <label for="new-store-url">Store URL (HTTPS)</label><input id="new-store-url" type="url" placeholder="https://example.com" required>
         <button id="add-store-button" type="submit">Add store</button>
       </form>
+      <div class="store-list-actions"><button id="save-stores" class="secondary" type="button">Save list</button><button id="load-stores" class="secondary" type="button">Load list</button><span class="hint">Back up your stores or share them.</span><input id="store-file" type="file" accept=".json,application/json" hidden></div>
+      <div id="store-import" class="store-import"></div>
       <div id="store-settings-status" class="store-settings-status" aria-live="polite"></div>
     </details>
     <div class="mode-row">

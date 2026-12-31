@@ -7,6 +7,7 @@ import { catalogClient, storeClient } from "./http.js";
 import { bestPrices } from "./pricing.js";
 import { VERSION } from "./protocol.js";
 import { getUsdToCad } from "./rate.js";
+import { getUpdate } from "./update.js";
 
 const DEFAULT_STORE_IDS = STORES.filter(store => store.enabled).map(store => store.id);
 
@@ -173,6 +174,10 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
   }
   if (message?.type === "CARD_DETAILS") {
     loadDetails(String(message.cardId)).then(data => sendResponse({ ok: true, data })).catch(error => sendResponse({ ok: false, error: describeError(error) }));
+    return true;
+  }
+  if (message?.type === "GET_UPDATE") {
+    getUpdate({ client: catalogClient, storage: chrome.storage.local, current: VERSION }).then(data => sendResponse({ ok: true, data })).catch(() => sendResponse({ ok: false }));
     return true;
   }
   if (message?.type === "GET_RATE") {

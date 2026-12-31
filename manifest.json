@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "TCG Price Checker",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "description": "Compare trading card prices across supported online stores.",
   "icons": {
     "16": "icon-16.png",

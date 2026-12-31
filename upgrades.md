@@ -4,6 +4,13 @@
 
 - [ ] Refresh the Gundam and One Piece lists automatically each day. For now, run `npm run update-cards`.
 
+## Done in 3.3.0
+
+- [x] Download button and Windows install/update script in the README.
+- [x] A release published automatically when the version changes.
+- [x] An update notice in the side panel.
+- [x] Save and load the store list, to back it up or share it.
+
 ## Done in 3.2.0
 
 - [x] Rarity filter in the picture picker, for every game. One extra request covers all Pokémon versions.

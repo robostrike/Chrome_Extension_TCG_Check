@@ -2,6 +2,23 @@
 
 A local Chrome Manifest V3 extension for manual and automatic trading-card price comparison.
 
+## Install or update
+
+**Windows: [download install.bat](https://github.com/robostrike/Chrome_Extension_TCG_Check/releases/latest/download/install.bat)** and double-click it. It downloads the latest version and copies the folder's location for you.
+
+Windows may say it "protected your PC", because the file isn't signed. [Read the file](install.bat) first if you like, then choose **More info** and **Run anyway**.
+
+The first time only, finish in Chrome:
+
+1. Type `chrome://extensions` in the address bar and press Enter. GitHub can't link to that page.
+2. Turn on **Developer mode** at the top right.
+3. Click **Load unpacked**, paste the folder location, and click **Select Folder**.
+4. Pin **TCG Price Checker** from Chrome's Extensions menu.
+
+**To update**, run `install.bat` again, then press the Reload arrow on the extension at `chrome://extensions`. The side panel tells you when a new version is out. Your stores and settings are kept.
+
+**Mac, Linux or ChromeOS: [download the zip](https://github.com/robostrike/Chrome_Extension_TCG_Check/releases/latest/download/tcg-price-checker.zip)**, extract it somewhere permanent, and follow the same steps with the `tcg-price-checker` folder. To update, replace the contents of that same folder. Chrome treats a different folder as a new extension, without your settings.
+
 ## How a search works
 
 1. `query.js` reads what you typed: `Charizard ex 199/165`, `DMU-107`, `Sheoldred, the Apocalypse (DMU) 107`, or just a name.
@@ -42,18 +59,15 @@ The data comes from [TCGCSV](https://tcgcsv.com/docs), which updates once a day 
 
 Stores are listed in `stores.js`. As of December 2026, Sequence Gaming's website is closed, and Rednails 2 blocked automated searches in testing. The results link to a blocked store's own search page.
 
-## Windows installation
+## Your own store list
 
-1. Download and extract `tcg-price-checker.zip`.
-2. Open Google Chrome.
-3. Visit `chrome://extensions`.
-4. Turn on **Developer mode**.
-5. Click **Load unpacked**.
-6. Select the extracted `tcg-price-checker` folder (the folder containing `manifest.json`).
-7. Pin **TCG Price Checker** from Chrome's Extensions menu.
-8. Visit a supported store product page, or click the extension icon and enter a card number such as `GD06-066`.
+Your stores are saved in your own browser and stay there when the extension updates. In the **Stores** section you can:
 
-## Add a Shopify store
+- turn any store on or off, and add your own Shopify stores
+- **Save list** to a file, as a backup or to send to a friend
+- **Load list** from a file. It shows the changes first, and leaves stores that aren't in the file alone
+
+## Add a Shopify store for everyone
 
 1. Open `stores.js`.
 2. Add a record with a unique `id`, display `name`, `origin`, `platform: "shopify"`, and `enabled: true`.
@@ -93,6 +107,10 @@ A store may block or customize these endpoints. If so, it needs a custom adapter
 - Use reasonable request rates and comply with retailer terms and applicable laws.
 - The included stores are starter examples, not an endorsement or guarantee of retailer API behavior.
 - Stores share a request limit. After an HTTP 429, all store requests pause, then each is retried once.
+
+## Publishing a version
+
+Change `version` in `manifest.json` and `VERSION` in `protocol.js`, then push to `main`. GitHub runs the tests and publishes the download, and everyone's side panel shows the update notice within about half a day.
 
 ## Tests
 
