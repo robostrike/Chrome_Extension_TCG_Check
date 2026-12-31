@@ -115,7 +115,7 @@ export function readListing(product, assumedGame = null) {
   const single = /\bsingles?\b|graded|slab/i.test(type) || graded || tags.some(tag => /^(type_)?single$|single card/i.test(tag));
 
   let kind = "single";
-  if (ACCESSORY.test(`${title} ${sets.join(" ")}`) || /sleeves|play\s?mat|supplies|accessor/i.test(type)) kind = "accessory";
+  if (ACCESSORY.test(`${title} ${sets.join(" ")}`.replace(/\(wanted poster\)/gi, "")) || /sleeves|play\s?mat|supplies|accessor/i.test(type)) kind = "accessory";
   else if (!single && (/sealed/i.test(type) || (SEALED.test(title) && !fromTitle.number))) kind = "sealed";
 
   let language = readLanguage(product, title, tags, sets);

@@ -1,7 +1,7 @@
 // Chrome can keep running an old background script after the files change. The panel compares this
 // version with the one in each reply, so a mismatch gives a clear message instead of a crash.
 // Keep it equal to "version" in manifest.json (a test checks this).
-export const VERSION = "3.1.0";
+export const VERSION = "3.2.0";
 
 export class ReloadNeededError extends Error {}
 

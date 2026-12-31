@@ -1,4 +1,5 @@
-// Looks cards up in public card databases (Scryfall for Magic, TCGdex for Pokémon).
+// Looks cards up in public card databases: Scryfall for Magic, TCGdex for Pokémon, and codecards.js for the rest.
+import { codeCards, codeGamesFor, isCodeGame } from "./codecards.js";
 import { catalogClient } from "./http.js";
 import { cardMatchesWords, isProductCode, parseQuery } from "./query.js";
 import { fold } from "./text.js";
@@ -164,6 +165,18 @@ async function pokemonDetail(card, client, sets) {
   return raw ? toPokemonCard(raw, sets) : card;
 }
 
+// The name search leaves rarity out, so one extra request fetches it for every version at once.
+async function addRarities(cards, name, client) {
+  try {
+    const { data } = await client.getJson("https://api.tcgdex.net/v2/graphql", { query: `{cards(filters:{name:${JSON.stringify(name)}},pagination:{page:1,itemsPerPage:1000}){id rarity}}` });
+    const rarities = new Map(data.cards.map(card => [`pokemon:${card.id}`, card.rarity]));
+    for (const card of cards) {
+      const rarity = rarities.get(card.id);
+      if (rarity && rarity !== "None") card.rarity = rarity === "Rare Holo" ? "Holo Rare" : rarity;
+    }
+  } catch { /* Rarity only powers a filter. */ }
+}
+
 async function findPokemon(query, client, strict) {
   const sets = await pokemonSets(client);
   if (!query.name) {
@@ -182,6 +195,7 @@ async function findPokemon(query, client, strict) {
     const same = all.filter(card => fold(card.name) === fold(name));
     // In auto mode a partial hit ("Lightning" for "Lightning Bolt") is more likely the wrong game.
     if (strict && !same.length && dropped) continue;
+    if (all.length > 1 && !query.number) await addRarities(all, name, client);
     let cards = same.length ? same : all;
     let related = same.length && !query.number ? all.filter(card => !same.includes(card)) : [];
     const hints = words.slice(words.length - dropped).flatMap(word => fold(word).split(" ")).filter(Boolean);
@@ -224,11 +238,22 @@ function typedCard(query, game) {
  * @returns {status: "one"|"many"|"typed"|"code", cards, printings, related, notice}
  * printings: every version of the card. related: other cards whose names contain what was typed.
  */
-export async function resolveCard(raw, game = "any", client = catalogClient) {
+export async function resolveCard(raw, game = "any", client = catalogClient, codes = codeCards) {
   const query = parseQuery(raw, game);
-  const codeGame = game === "gundam" || game === "onepiece";
-  if (codeGame || (game === "any" && isProductCode(query.raw))) {
-    return { status: "code", printings: [], related: [], notice: null, cards: [{ ...typedCard(query, "code"), code: query.raw, name: query.raw, searchName: query.raw }] };
+  const codeGames = codeGamesFor(query.raw, game);
+  let codesDown = false;
+  if (codeGames.length) {
+    const outcomes = await Promise.allSettled(codeGames.map(item => codes.find(query.raw, item)));
+    const found = outcomes.map(outcome => outcome.value).filter(Boolean);
+    const cards = found.flatMap(item => item.cards), printings = found.flatMap(item => item.printings), related = found.flatMap(item => item.related);
+    if (cards.length === 1) return { status: "one", cards: [cards[0]], printings, related, notice: null };
+    if (cards.length) return { status: "many", cards, printings, related, notice: null };
+    codesDown = outcomes.some(outcome => outcome.status === "rejected");
+  }
+  if (isCodeGame(game) || (game === "any" && isProductCode(query.raw))) {
+    const notice = codesDown ? "The saved card list could not be read, so listings are matched only on what you typed."
+      : codeGames.length ? "This card wasn't found in the card list, so listings are matched only on what you typed." : null;
+    return { status: "code", printings: [], related: [], notice, cards: [{ ...typedCard(query, "code"), code: query.raw, name: query.raw, searchName: query.raw }] };
   }
   const wantMagic = query.game !== "pokemon", wantPokemon = query.game !== "magic" && !(query.setCode && query.number);
   const strict = query.game === "any";
@@ -259,6 +284,7 @@ async function complete(card, client) {
 // One card with its TCGplayer prices, for a closer look while choosing.
 export async function loadDetails(id, client = catalogClient) {
   const key = id.slice(id.indexOf(":") + 1);
+  if (isCodeGame(id.slice(0, id.indexOf(":")))) return (await loadCard(id)).card;
   if (id.startsWith("magic:")) return toMagicCard(await client.getJson(`${SCRYFALL}/cards/${encodeURIComponent(key)}`));
   return toPokemonCard(await client.getJson(`${TCGDEX}/cards/${encodeURIComponent(key)}`), await pokemonSets(client));
 }
@@ -266,6 +292,11 @@ export async function loadDetails(id, client = catalogClient) {
 // Loads a printing the user picked, plus every other printing it could be confused with.
 export async function loadCard(id, client = catalogClient) {
   const [game, key] = [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)];
+  if (isCodeGame(game)) {
+    const found = await codeCards.byId(id);
+    if (!found) throw new Error("This card is no longer in the card list. Search for it again.");
+    return found;
+  }
   if (game === "magic") {
     const card = toMagicCard(await client.getJson(`${SCRYFALL}/cards/${encodeURIComponent(key)}`));
     return { card, printings: card.oracleId ? await magicPrintings(card.oracleId, client) : [card] };

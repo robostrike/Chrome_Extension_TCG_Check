@@ -5,7 +5,7 @@ A local Chrome Manifest V3 extension for manual and automatic trading-card price
 ## How a search works
 
 1. `query.js` reads what you typed: `Charizard ex 199/165`, `DMU-107`, `Sheoldred, the Apocalypse (DMU) 107`, or just a name.
-2. `catalog.js` finds the printing in a card database: Scryfall for Magic, TCGdex for Pokémon. If several fit, you choose from pictures, with related names listed below.
+2. `catalog.js` finds the printing in a card database: Scryfall for Magic, TCGdex for Pokémon, and saved lists in `data/` for Gundam and One Piece. If several fit, you choose from pictures, with related names listed below.
 3. The panel shows the chosen card with its TCGplayer prices, so you can review it while the stores are checked.
 4. `adapters/shopify.js` searches each enabled store with wording specific to that printing.
 5. `listing.js` reads each result into set, number, finish, language, grade and product type.
@@ -15,9 +15,9 @@ A local Chrome Manifest V3 extension for manual and automatic trading-card price
    - **Needs review**: only part of it could be checked.
 
 Only exact, in-stock listings can become a "Lowest" price, and each finish is priced separately.
-Gundam and One Piece are matched on the printed product code, without a card database. Alternate arts share a code, so check the version.
+Gundam and One Piece versions (Alternate Art, Manga, SP, LR+) share one product code, so `versions.js` tells them apart by the store's wording.
 
-TCGplayer prices are in US dollars. They come from the card databases, which refresh them about once a day, not from TCGplayer directly.
+TCGplayer prices are converted to Canadian dollars at the daily European Central Bank rate; hover over them for the US price. They come from the card databases, not from TCGplayer directly.
 In a card list, choose all the versions first; the stores are then searched for the whole list.
 
 ## Search options
@@ -28,6 +28,15 @@ Open **Filters** beside the Single/Multiple tabs. The number on the button count
 - **Include Japanese** and **Include graded**: off by default. The results say how many listings were hidden.
 
 Japanese Pokémon sets use their own numbers. To match one exactly, turn on the filter and type its number, such as `Charizard ex 201/165`.
+
+## Gundam and One Piece card lists
+
+The lists and their prices are only as new as the last update. To refresh them:
+
+1. Run `npm run update-cards` (Node 20 or later, about 30 seconds).
+2. Reload the extension from `chrome://extensions`.
+
+The data comes from [TCGCSV](https://tcgcsv.com/docs), which updates once a day and asks apps to read a saved copy instead of calling it directly. Add `-- --force` to update twice in one day. The panel shows the price date once prices are over a week old.
 
 ## Stores
 
@@ -78,7 +87,7 @@ A store may block or customize these endpoints. If so, it needs a custom adapter
 - Shopify Ajax API is not guaranteed to be enabled on every Shopify storefront or custom storefront.
 - Product search can omit products that the retailer's search index does not return.
 - Shopify search returns at most 10 products per request, so "any printing" can miss some versions of heavily reprinted cards.
-- Price comparison does not yet normalize CAD/USD, shipping, taxes, coupons, or condition.
+- Store prices are not converted between currencies, and comparison ignores shipping, taxes, coupons, or condition.
 - A variant named "Default" is not proof of Near Mint or any other condition.
 - The extension does not buy products, add to cart, log in, or access customer information.
 - Use reasonable request rates and comply with retailer terms and applicable laws.

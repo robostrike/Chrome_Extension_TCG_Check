@@ -2,5 +2,5 @@
   "name": "tcg-price-checker",
   "private": true,
   "type": "module",
-  "scripts": { "test": "node --test" }
+  "scripts": { "test": "node --test", "update-cards": "node tools/update-cards.mjs" }
 }

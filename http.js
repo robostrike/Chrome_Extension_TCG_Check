@@ -30,9 +30,9 @@ export function createClient({
     pumping = false;
   }
 
-  async function attempt(url, retried) {
+  async function attempt(url, body, retried) {
     const response = await fetchImpl(url, {
-      method: "GET", headers: { Accept: "application/json" }, credentials: "omit", signal: AbortSignal.timeout(timeoutMs)
+      ...(body ? { method: "POST", body: JSON.stringify(body), headers: { Accept: "application/json", "Content-Type": "application/json" } } : { method: "GET", headers: { Accept: "application/json" } }), credentials: "omit", signal: AbortSignal.timeout(timeoutMs)
     });
     if (response.status === 429) {
       const seconds = Number(response.headers.get("retry-after"));
@@ -55,13 +55,14 @@ export function createClient({
     pump();
   });
 
-  function getJson(url) {
-    const key = String(url);
+  // Passing a body sends a POST, which is still only used to read data.
+  function getJson(url, body = null) {
+    const address = String(url), key = body ? `${address} ${JSON.stringify(body)}` : address;
     const hit = cache.get(key);
     if (hit && Date.now() - hit.at < cacheMs) return hit.promise;
     const promise = (async () => {
-      const first = await enqueue(() => attempt(key, false));
-      return first.retry ? (await enqueue(() => attempt(key, true))).data : first.data;
+      const first = await enqueue(() => attempt(address, body, false));
+      return first.retry ? (await enqueue(() => attempt(address, body, true))).data : first.data;
     })();
     cache.set(key, { at: Date.now(), promise });
     promise.catch(() => cache.delete(key));

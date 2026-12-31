@@ -12,10 +12,19 @@ export function groupBySet(cards) {
   return [...several.map(({ title, cards: list }) => ({ title, cards: list })), ...(single.length ? [{ title: "Sets with one version", cards: single }] : [])];
 }
 
-export function filterCards(cards, text) {
+const NO_RARITY = "Not recorded";
+
+// Rarities with how many cards have each, most common first.
+export function countRarities(cards) {
+  const counts = new Map();
+  for (const card of cards) counts.set(card.rarity || NO_RARITY, (counts.get(card.rarity || NO_RARITY) || 0) + 1);
+  return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+}
+
+export function filterCards(cards, text, rarity = "") {
   const words = text.toLowerCase().split(/\s+/).filter(Boolean);
   return cards.filter(card => {
     const all = `${card.name} ${card.setName} ${card.setCode} ${card.number} ${card.treatments.join(" ")} ${card.rarity || ""}`.toLowerCase();
-    return words.every(word => all.includes(word));
+    return (!rarity || (card.rarity || NO_RARITY) === rarity) && words.every(word => all.includes(word));
   });
 }

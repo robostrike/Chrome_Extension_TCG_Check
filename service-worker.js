@@ -2,9 +2,11 @@ import { STORES } from "./stores.js";
 import { searchShopifyStore } from "./adapters/shopify.js";
 import { normalizeCardNumber } from "./matching.js";
 import { loadByTcgplayerId, loadCard, loadDetails, resolveCard } from "./catalog.js";
-import { storeClient } from "./http.js";
+import { codeCards, codeGamesFor } from "./codecards.js";
+import { catalogClient, storeClient } from "./http.js";
 import { bestPrices } from "./pricing.js";
 import { VERSION } from "./protocol.js";
+import { getUsdToCad } from "./rate.js";
 
 const DEFAULT_STORE_IDS = STORES.filter(store => store.enabled).map(store => store.id);
 
@@ -61,7 +63,14 @@ async function identify(message) {
     const { card, printings } = await loadCard(message.cardId);
     return { status: "one", cards: [card], printings, related: [], notice: null };
   }
-  if (message.tcgplayerId && message.game !== "pokemon") {
+  const codeGames = codeGamesFor(message.cardNumber, message.game || "any");
+  if (message.tcgplayerId && codeGames.length) {
+    // A TCGplayer page names the exact version, which the code alone can't.
+    for (const game of codeGames) {
+      const found = await codeCards.byId(`${game}:${message.tcgplayerId}`).catch(() => null);
+      if (found) return { status: "one", cards: [found.card], printings: found.printings, related: [], notice: null };
+    }
+  } else if (message.tcgplayerId && message.game !== "pokemon") {
     const found = await loadByTcgplayerId(message.tcgplayerId).catch(() => null);
     if (found) return { status: "one", cards: [found.card], printings: found.printings, related: [], notice: null };
   }
@@ -75,7 +84,7 @@ function readQuery(message) {
 }
 
 function mustChoose(identity, message) {
-  const oneName = new Set(identity.cards.map(card => `${card.game}:${card.name.toLowerCase()}`)).size === 1;
+  const oneName = new Set(identity.cards.map(card => `${card.game}:${card.code || card.name.toLowerCase()}`)).size === 1;
   return identity.status === "many" && !(message.anyPrinting && oneName);
 }
 
@@ -107,8 +116,8 @@ async function searchAllStores(message) {
   const card = identity.cards[0];
   const widen = message.anyPrinting && card.id;
   const target = {
-    cards: widen ? [card, ...identity.printings.filter(item => item.id !== card.id && item.game === card.game)] : [card],
-    siblings: identity.printings.filter(item => item.game === card.game),
+    cards: widen ? [card, ...identity.printings.filter(item => item.id !== card.id && item.game === card.game && item.code === card.code)] : [card],
+    siblings: identity.printings.filter(item => item.game === card.game && item.code === card.code),
     anyPrinting: Boolean(widen), includeJapanese: Boolean(message.includeJapanese), includeGraded: Boolean(message.includeGraded)
   };
 
@@ -164,6 +173,10 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
   }
   if (message?.type === "CARD_DETAILS") {
     loadDetails(String(message.cardId)).then(data => sendResponse({ ok: true, data })).catch(error => sendResponse({ ok: false, error: describeError(error) }));
+    return true;
+  }
+  if (message?.type === "GET_RATE") {
+    getUsdToCad({ client: catalogClient, storage: chrome.storage.local }).then(data => sendResponse({ ok: true, data })).catch(() => sendResponse({ ok: false }));
     return true;
   }
   if (message?.type === "CANCEL_SEARCH") {

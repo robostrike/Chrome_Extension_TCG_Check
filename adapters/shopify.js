@@ -39,6 +39,7 @@ function getImageUrls(product, detail) {
 export function buildSearchTerms(target) {
   const card = target.cards[0];
   if (card.game === "code") return [card.code];
+  if (card.code) return target.anyPrinting ? [card.code] : unique([card.code, `${card.searchName} ${card.treatments.join(" ")} ${card.setName.replace(/^[^:]*:\s*/, "")}`]);
   if (target.anyPrinting) return [card.searchName];
   const bare = String(card.number || "").replace(/[a-z★†]+$/i, "");
   if (card.game === "pokemon") {

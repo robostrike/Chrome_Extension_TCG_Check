@@ -1,4 +1,4 @@
-import { filterCards, groupBySet } from "./choices.js";
+import { countRarities, filterCards, groupBySet } from "./choices.js";
 import { checkReply, ReloadNeededError } from "./protocol.js";
 import { findProductCode, parseReferences } from "./query.js";
 import { STORES } from "./stores.js";
@@ -13,6 +13,7 @@ const MATCH_LABELS = { exact: "Exact match", likely: "Likely match", review: "Ne
 let detected = null;
 let single = null;
 let batch = null;
+let usdToCad = null;
 let stores = [...STORES];
 let settings = { enabledStoreIds: STORES.filter(store => store.enabled).map(store => store.id), customStores: [] };
 const connectionStates = new Map();
@@ -75,7 +76,7 @@ function cardTCGplayerUrl(card, fallback) {
   return card?.tcgplayerIds?.length ? `https://www.tcgplayer.com/product/${card.tcgplayerIds[0]}?Language=English`
     : `https://www.tcgplayer.com/search/all/product?q=${encodeURIComponent(card ? `${card.name} ${card.number}` : fallback)}&view=grid`;
 }
-function printingLabel(card) { return `${card.setName}${card.game === "magic" ? ` (${card.setCode.toUpperCase()})` : ""} · #${card.number}${card.total ? `/${card.total}` : ""}`; }
+function printingLabel(card) { return `${card.setName}${card.game === "magic" ? ` (${card.setCode.toUpperCase()})` : ""} · ${card.code ? "" : "#"}${card.number}${card.total ? `/${card.total}` : ""}`; }
 function cardImages(card) {
   return [card.image, ...(card.tcgplayerIds || []).map(id => `https://product-images.tcgplayer.com/fit-in/400x400/${id}.jpg`)].filter(Boolean);
 }
@@ -90,15 +91,21 @@ function cardPicture(sources, className, alt = "") {
   };
   next(); return box;
 }
+const usd = value => new Intl.NumberFormat("en-CA", { style: "currency", currency: "USD" }).format(value);
+const inCad = value => usdToCad ? `≈ ${money(value * usdToCad.rate, "CAD")}` : usd(value);
+// A bare date has no time zone, so it must not shift to the day before.
+function dayOf(value) { const date = new Date(value); return Number.isNaN(date.getTime()) ? "" : date.toLocaleDateString(undefined, /^\d{4}-\d{2}-\d{2}$/.test(value) ? { timeZone: "UTC" } : {}); }
+const rateNote = () => usdToCad ? `Converted at 1 USD = ${usdToCad.rate.toFixed(4)} CAD (${dayOf(usdToCad.date)}).` : "US dollars: no exchange rate is available.";
 function renderMarket(card) {
   const box = el("div", "market"); box.append(el("strong", "market-title", "TCGplayer price"));
   if (!card.market) { box.append(el("p", "hint", "No TCGplayer price is recorded for this version.")); return box; }
   for (const entry of card.market.prices) {
-    const row = el("div", "market-row"), low = entry.low != null ? ` (low ${money(entry.low, "USD")})` : "";
-    row.append(el("span", "", entry.finish), el("strong", "", entry.market != null ? `${money(entry.market, "USD")}${low}` : `Low ${money(entry.low, "USD")}`)); box.append(row);
+    const row = el("div", "market-row"), value = entry.market ?? entry.low, right = el("span");
+    right.append(el("strong", "", `${entry.market == null ? "from " : ""}${inCad(value)}`));
+    const details = [usdToCad && usd(value), entry.market != null && entry.low != null && `low ${usd(entry.low)}`].filter(Boolean).join(", "); if (details) right.append(` (${details})`);
+    row.append(el("span", "", entry.finish), right); box.append(row);
   }
-  const updated = card.market.updated ? new Date(card.market.updated) : null;
-  box.append(el("p", "hint", `US dollars${updated && !Number.isNaN(updated.getTime()) ? `, updated ${updated.toLocaleDateString()}` : ""}. Stores list their own currency.`));
+  box.append(el("p", "hint", `${card.market.updated ? `Prices from ${dayOf(card.market.updated)}. ` : ""}${rateNote()}`));
   return box;
 }
 function cardFacts(card) {
@@ -109,8 +116,9 @@ function tcgplayerLink(card, url, direct, showPrices) {
   const link = el("a", "tcgplayer-link"); link.href = url; link.target = "_blank"; link.rel = "noopener noreferrer";
   const prices = showPrices ? card?.market?.prices || [] : [];
   if (!prices.length) { link.textContent = direct ? "View on TCGplayer ↗" : "Search TCGplayer ↗"; return link; }
-  link.textContent = `TCGplayer (USD): ${prices.map(entry => `${entry.finish} ${entry.market != null ? money(entry.market, "USD") : `from ${money(entry.low, "USD")}`}`).join(" · ")} ↗`;
-  link.title = "TCGplayer prices in US dollars, refreshed about once a day. Opens TCGplayer.";
+  const { updated } = card.market, old = updated && Date.now() - Date.parse(updated) > 7 * 24 * 60 * 60000;
+  link.textContent = `TCGplayer${usdToCad ? "" : " (USD)"}: ${prices.map(entry => `${entry.finish} ${entry.market == null ? "from " : ""}${inCad(entry.market ?? entry.low)}`).join(" · ")}${old ? ` (${dayOf(updated)})` : ""} ↗`;
+  link.title = `${prices.map(entry => `${entry.finish} ${usd(entry.market ?? entry.low)}`).join(", ")}. ${updated ? `Prices from ${dayOf(updated)}. ` : ""}${rateNote()} Opens TCGplayer.`;
   return link;
 }
 // The card itself, shown before and above the store listings so it can be reviewed while they load.
@@ -156,11 +164,14 @@ function renderChoices(container, { cards, related }, choose, keepCurrent) {
   const heading = el("div", "choice-heading"); heading.append(el("h2", "section-title", `Which version? ${cards.length} found${related.length ? `, ${related.length} related` : ""}`));
   if (keepCurrent) { const keep = el("button", "secondary", "Keep current version"); keep.type = "button"; keep.addEventListener("click", keepCurrent); heading.append(keep); }
   const filter = el("input"); filter.type = "text"; filter.placeholder = "Filter by name, set, number or version"; filter.setAttribute("aria-label", "Filter versions");
+  const rarities = countRarities([...cards, ...related]), rarity = el("select", "rarity-filter"); rarity.setAttribute("aria-label", "Filter by rarity");
+  rarity.append(...[["", "All rarities"], ...rarities.map(([name, count]) => [name, `${name} (${count})`])].map(([value, label]) => { const option = el("option", "", label); option.value = value; return option; }));
+  const filters = el("div", "choice-filters"); filters.append(filter, ...(rarities.length > 1 ? [rarity] : []));
   const body = el("div");
   const tile = card => {
     const box = el("div", "choice"), pick = el("button", "choice-pick"), larger = el("button", "choice-enlarge secondary", "Enlarge"); pick.type = larger.type = "button";
     pick.append(cardPicture([card.thumb, ...cardImages(card)].filter(Boolean), "choice-picture"), el("strong", "", card.name), el("span", "", printingLabel(card)));
-    if (card.treatments.length) pick.append(el("span", "", card.treatments.join(" · ")));
+    const version = [card.rarity, ...card.treatments.filter(item => item !== card.rarity)].filter(Boolean).join(" · "); if (version) pick.append(el("span", "", version));
     larger.setAttribute("aria-label", `Enlarge ${card.name}, ${printingLabel(card)}`);
     pick.addEventListener("click", () => choose(card)); larger.addEventListener("click", () => enlargeCard(card, choose));
     box.append(pick, larger); return box;
@@ -171,11 +182,11 @@ function renderChoices(container, { cards, related }, choose, keepCurrent) {
     return nodes;
   };
   const draw = () => {
-    const main = filterCards(cards, filter.value), others = filterCards(related, filter.value);
+    const main = filterCards(cards, filter.value, rarity.value), others = filterCards(related, filter.value, rarity.value);
     body.replaceChildren(...section(main), ...(others.length ? [el("h2", "section-title related-title", "Related cards"), ...section(others)] : []));
     if (!main.length && !others.length) body.append(el("p", "hint", "No versions fit that filter."));
   };
-  filter.addEventListener("input", draw); draw(); container.replaceChildren(heading, filter, body);
+  filter.addEventListener("input", draw); rarity.addEventListener("change", draw); draw(); container.replaceChildren(heading, filters, body);
 }
 function renderTCGplayerSingles(query, tcgplayerCard) {
   const knownCard = tcgplayerCard || getTCGplayerCard(query);
@@ -463,9 +474,11 @@ async function checkActivePage(andSearch = false) {
     }
     const code = page?.cardNumber || findProductCode(`${tab.title || ""} ${tab.url || ""}`);
     const mapped = page?.tcgplayerProductId ? getTCGplayerCardByProductId(page.tcgplayerProductId) : null;
-    if (mapped) detected = { term: mapped.cardNumber };
+    const codeGame = ["gundam", "onepiece"].includes(page?.game) ? page.game : undefined;
+    if (mapped) detected = { term: mapped.cardNumber, tcgplayerId: page.tcgplayerProductId };
     else if (page?.isProduct && page.title && (page.game === "magic" || page.game === "pokemon")) detected = { term: page.title.slice(0, 150), game: page.game, tcgplayerId: page.tcgplayerProductId };
-    else if (code) detected = { term: code };
+    else if (code) detected = { term: code, game: codeGame, tcgplayerId: page?.tcgplayerProductId };
+    else if (codeGame && page.isProduct && page.title) detected = { term: page.title.slice(0, 150), game: codeGame, tcgplayerId: page.tcgplayerProductId };
     else if (page?.tcgplayerProductId && !page.title) detected = { term: page.tcgplayerProductId, game: page.game || "any", tcgplayerId: page.tcgplayerProductId };
     else if (page?.isProduct && page.title) detected = { term: page.title.slice(0, 150), game: "any", tcgplayerId: page.tcgplayerProductId };
     if (!detected) { detectStatus.textContent = "No card detected. Open a supported product page or enter a card manually."; return; }
@@ -478,6 +491,7 @@ detectButton.addEventListener("click", () => { activatePanel("panel-detect"); ch
 $("#detect-refresh").addEventListener("click", () => checkActivePage(true));
 document.querySelectorAll(".tab").forEach(tab => tab.addEventListener("click", () => activatePanel(tab.dataset.panel)));
 chrome.tabs.onActivated?.addListener(() => { if (!$("#panel-detect").hidden) checkActivePage(false); });
+send({ type: "GET_RATE" }).then(reply => { usdToCad = reply.data || null; }).catch(() => { /* Prices stay in US dollars. */ });
 loadStores().catch(error => {
   renderStoreSettings();
   if (error instanceof ReloadNeededError) showError(statusBox, error); else storeSettingsStatus.textContent = "Could not load saved store selection.";

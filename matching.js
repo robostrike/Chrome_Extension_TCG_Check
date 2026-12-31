@@ -1,6 +1,7 @@
 // Decides whether a store listing is the card the user picked, and how sure we are.
 import { containsPhrase, fold } from "./text.js";
 import { normalizeSetCode, readListing } from "./listing.js";
+import { compareVersions } from "./versions.js";
 
 export const LEVELS = ["exact", "likely", "review"];
 const rank = { exact: 3, likely: 2, review: 1, reject: 0 };
@@ -117,6 +118,27 @@ function matchCode(card, listing, product) {
   return pattern.test(extra) ? result("likely", "Product code appears in the store's details") : result("reject", "Product code not found");
 }
 
+const CODE_GAMES = { gundam: /gundam/i, onepiece: /one[\s-]?piece/i };
+const VERSION_REASONS = { exact: "Product code and version match", likely: "Product code matches; the version wording differs slightly", review: "Product code matches, but the version is unclear", reject: "Different version" };
+
+// Gundam and One Piece: the printed code finds the card, then the wording picks the version.
+function matchVersion(card, listing, siblings, product) {
+  const tags = [].concat(product.tags || []).join(" "), skus = (product.variants || []).map(variant => variant.sku || "").join(" ");
+  const about = `${product.type || ""} ${product.vendor || ""} ${listing.title} ${tags}`;
+  const other = CODE_GAMES[card.game === "gundam" ? "onepiece" : "gundam"];
+  if (/magic|pok[eé]mon|digimon|yu-?gi/i.test(product.type || "") || (other.test(about) && !CODE_GAMES[card.game].test(about))) return result("reject", "Different game");
+  const code = matchCode(card, listing, product);
+  if (code.level === "reject") return code;
+  const hasId = item => item.tcgplayerIds.some(id => listing.tcgplayerIds.includes(id));
+  if (hasId(card)) return result("exact", "TCGplayer ID matches");
+  if (siblings.some(item => item.id !== card.id && hasId(item))) return result("reject", "TCGplayer ID belongs to another version");
+  // A code found only in the details could be a reference to another card, so the name must agree too.
+  if (code.level === "likely" && nameRelation(card, listing) === "different") return result("reject", "Different card name");
+  const details = `${tags} ${String(product.body || product.description || "").replace(/<[^>]*>/g, " ")}`;
+  const level = compareVersions(card, siblings, { title: listing.title, details });
+  return result(level, VERSION_REASONS[level]);
+}
+
 // SKU formats vary by shop. If one reads as another set while the stated set name agrees, ignore the SKU.
 function trustedListing(card, listing) {
   if (!listing.skuOnly || setRelation(card, listing) !== "conflict") return listing;
@@ -126,6 +148,7 @@ function trustedListing(card, listing) {
 
 function matchOne(card, listing, siblings, product) {
   if (card.game === "code") return matchCode(card, listing, product);
+  if (card.game in CODE_GAMES) return matchVersion(card, listing, siblings, product);
   if (card.game !== "any" && listing.game && listing.game !== card.game) return result("reject", "Different game");
   const name = nameRelation(card, listing);
   if (name === "different") return result("reject", "Different card name");
@@ -174,11 +197,13 @@ const FINISH_LABELS = { nonfoil: "Non-foil", foil: "Foil", etched: "Etched foil"
 export function finishLabel(variantTitle, listing, card) {
   const own = /\b(foil|holo|reverse|etched)/i.test(variantTitle || "") ? readVariantFinish(variantTitle) : null;
   let finish = own || listing.finish;
+  // Each version is sold in one finish, which shops call foil, holofoil or nothing at all.
+  if (card?.game in CODE_GAMES && card.finishes?.length === 1) finish = card.finishes[0];
   if (!finish && card?.finishes?.length === 1) finish = card.finishes[0];
   if (!finish && listing.game === "magic") finish = "nonfoil";
   if (!finish && /\bnormal\b/i.test(variantTitle || "")) finish = "nonfoil";
   if (listing.game === "magic" && finish === "holo") finish = "foil";
-  const label = finish ? (listing.game === "pokemon" && finish === "nonfoil" ? "Normal" : FINISH_LABELS[finish]) : "Finish not stated";
+  const label = finish ? ((listing.game === "pokemon" || card?.game in CODE_GAMES) && finish === "nonfoil" ? "Normal" : FINISH_LABELS[finish]) : "Finish not stated";
   const edition = `${listing.title} ${variantTitle || ""}`;
   const extras = [listing.game === "pokemon" && /\b(1st|first) ed/i.test(edition) ? "1st Edition" : "", listing.game === "pokemon" && /\bshadowless\b/i.test(edition) ? "Shadowless" : "", listing.language === "ja" ? "Japanese" : "", listing.graded ? (listing.grade || "Graded") : ""].filter(Boolean);
   return [...extras, listing.graded && label === "Finish not stated" ? "" : label].filter(Boolean).join(" · ");

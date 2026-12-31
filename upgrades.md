@@ -2,9 +2,14 @@
 
 ## Open
 
-- [ ] Rarity filter in the picture picker. Pokémon search results don't include rarity, so this needs an extra lookup per card.
-- [ ] Card details and TCGplayer prices for Gundam and One Piece, which have no card database here yet.
-- [ ] Show TCGplayer prices in Canadian dollars beside the store prices.
+- [ ] Refresh the Gundam and One Piece lists automatically each day. For now, run `npm run update-cards`.
+
+## Done in 3.2.0
+
+- [x] Rarity filter in the picture picker, for every game. One extra request covers all Pokémon versions.
+- [x] Card details, pictures and TCGplayer prices for Gundam and One Piece, with each version (Alternate Art, Manga, SP, LR+) matched separately.
+- [x] TCGplayer prices in Canadian dollars, with the US price on hover.
+- [x] Fixed: "Wanted Poster" cards were discarded as posters.
 
 ## Done in 3.1.0
 
