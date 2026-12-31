@@ -1,0 +1,13 @@
+{
+  "regions": [
+    { "id": "CA", "name": "Canada", "currency": "CAD" },
+    { "id": "US", "name": "United States", "currency": "USD" }
+  ],
+  "stores": [
+    { "id": "us-pokebox-usa", "name": "PokeBox USA", "url": "https://www.pokeboxusa.com", "region": "US" },
+    { "id": "us-zulus-games", "name": "Zulus Games", "url": "https://zulusgames.com", "region": "US" },
+    { "id": "us-pandemonium", "name": "Pandemonium Books and Games", "url": "https://pandemoniumbooks.com", "region": "US" },
+    { "id": "us-journeys-end-games", "name": "Journey's End Games", "url": "https://journeysendgames.com", "region": "US" }
+  ],
+  "closed": []
+}

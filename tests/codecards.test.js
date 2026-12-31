@@ -6,7 +6,7 @@ import { resolveCard } from "../catalog.js";
 import { countRarities, filterCards } from "../choices.js";
 import { codeGamesFor, createCodeCards } from "../codecards.js";
 import { matchProduct } from "../matching.js";
-import { getUsdToCad } from "../rate.js";
+import { getUsdRates } from "../rate.js";
 
 const luffy = "Monkey.D.Luffy", foil = [["Foil", 21.24, 17.65]];
 const lists = {
@@ -83,12 +83,12 @@ test("the exchange rate is saved for a day and survives an outage", async () => 
   let data = {}, calls = 0;
   const storage = { get: async () => data, set: async value => { data = { ...data, ...value }; } };
   const client = { getJson: async () => { calls++; return { date: "2026-12-31", rates: { CAD: 1.4434 } }; } };
-  assert.equal((await getUsdToCad({ client, storage, now: 1e12 })).rate, 1.4434);
-  await getUsdToCad({ client, storage, now: 1e12 + 1000 });
+  assert.equal((await getUsdRates({ client, storage, now: 1e12 })).rates.CAD, 1.4434);
+  await getUsdRates({ client, storage, now: 1e12 + 1000 });
   assert.equal(calls, 1);
-  assert.equal((await getUsdToCad({ client: offline, storage, now: 2e12 })).rate, 1.4434);
+  assert.equal((await getUsdRates({ client: offline, storage, now: 2e12 })).rates.CAD, 1.4434);
   data = {};
-  assert.equal(await getUsdToCad({ client: offline, storage, now: 2e12 }), null);
+  assert.equal(await getUsdRates({ client: offline, storage, now: 2e12 }), null);
 });
 
 test("the saved card lists are complete and readable", () => {

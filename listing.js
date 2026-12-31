@@ -50,7 +50,7 @@ function readLanguage(product, title, tags, sets) {
 function readSets(product, title, tags) {
   const sets = [];
   for (const match of title.matchAll(/\[([^\]]+)\]/g)) if (!/^(jp|promo|staff|.*\brare)$/i.test(match[1])) sets.push(match[1]);
-  for (const tag of tags) { const match = tag.match(/^set[_:]\s*(.+)$/i); if (match) sets.push(match[1]); }
+  for (const tag of tags) { const match = tag.match(/^set[_:]\s*(.+)$/i); if (match) sets.push(match[1].replace(/\s*\((?:magic the gathering|pokemon)\)$/i, "")); }
   const body = String(product.body || product.description || "");
   const row = body.match(/<td[^>]*>\s*(?:set|series)\s*:?\s*<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>/i)
     || body.match(/<(?:strong|b|label)[^>]*>\s*(?:set|series)\s*:?\s*<\/(?:strong|b|label)>\s*:?\s*([^<]+)/i);
@@ -72,7 +72,7 @@ function readMagicSku(sku) {
 export function normalizeSetCode(code) { return String(code || "").toLowerCase().replace(/^pp(?=.{3,4}$)/, "p"); }
 
 function readMagicNumber(title) {
-  const coded = title.match(/\(([A-Z0-9]{3,6})-0*(\d{1,4}[a-z★]?)(?:\s*\/\/[^)]*)?\)/);
+  const coded = title.match(/\(([A-Z0-9]{3,6})-0*(\d{1,4}[a-z★]?)(?:\s*\/\/[^)]*)?\)/) || title.match(/[[(]([A-Z0-9]{3,6})\s+-\s+0*(\d{1,4}[a-z★]?)[\])]/);
   if (coded && /[A-Z]/.test(coded[1])) return { setCode: normalizeSetCode(coded[1]), number: coded[2].toLowerCase() };
   const codeOnly = [...title.matchAll(/\(([A-Z0-9]{3,5})\)/g)].map(match => match[1]).find(code => /[A-Z]/.test(code) && !/^(FOIL|HOLO|PROMO|STAFF|MINT|LIST|NEW|SALE)$/.test(code));
   const bare = title.match(/\(\s*#?0*(\d{1,4}[a-z]?)\s*\)/) || title.match(/#\s?0*(\d{1,4}[a-z]?)\b/);
@@ -137,7 +137,7 @@ export function readListing(product, assumedGame = null) {
     skuOnly: Boolean(sku) && !fromTitle.setCode && !fromTitle.number,
     total: fromTitle.total || null,
     treatments: readTreatments(`${title} ${sku ? skus[0].replace(/-/g, " ") : ""}`),
-    // 401 Games uses TCG_282800; Hobbiesville tags the bare TCGplayer id.
-    tcgplayerIds: tags.map(tag => tag.match(/^(?:TCG_)?(\d{5,7})$/i)?.[1]).filter(Boolean)
+    // 401 Games uses TCG_282800; Hobbiesville tags the bare TCGplayer id; Journey's End Games "Link Product Tid: 282800".
+    tcgplayerIds: tags.map(tag => tag.match(/^(?:TCG_|Link Product Tid:\s*)?(\d{5,7})$/i)?.[1]).filter(Boolean)
   };
 }

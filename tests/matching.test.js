@@ -125,3 +125,19 @@ test("a graded copy filed under a shop section still counts as the same card", (
   const match = matchProduct(cgc, { cards: [charizard], siblings: [], includeGraded: true });
   assert.deepEqual([match.level, match.listing.grade], ["exact", "CGC 10"]);
 });
+
+test("a spaced code in square brackets is read as set and number", () => {
+  const level = title => matchProduct({ title, type: "Magic: The Gathering Singles" }, target(printing("dmu", "107"))).level;
+  assert.equal(level("Sheoldred, the Apocalypse [DMU - 107]"), "exact");
+  assert.equal(level("Sheoldred, the Apocalypse (Phyrexian) [DMU - 369]"), "reject");
+  assert.equal(level("Khan, Engineered Evil - Sheoldred, the Apocalypse (Borderless) [SDS - 11]"), "reject");
+});
+
+test("listings tagged with a TCGplayer ID and a set in round brackets", () => {
+  const listing = (id, title, set) => ({ title, type: "Magic the Gathering Single", tags: ["Game: Magic the Gathering", `Link Product Tid: ${id}`, `Set: ${set} (Magic the Gathering)`, "Style: Normal"] });
+  const level = product => matchProduct(product, target(printing("dmu", "107"))).level;
+  const id = printing("dmu", "107").tcgplayerIds[0], other = printing("dmu", "369").tcgplayerIds[0];
+  assert.equal(level(listing(id, "Sheoldred, the Apocalypse (Dominaria United) Near Mint", "Dominaria United")), "exact");
+  assert.equal(level(listing(other, "Sheoldred, the Apocalypse (Phyrexian) (Dominaria United) Near Mint", "Dominaria United")), "reject");
+  assert.equal(level(listing(99999, "Sheoldred, the Apocalypse (Dominaria United) Near Mint", "Dominaria United")), "likely");
+});

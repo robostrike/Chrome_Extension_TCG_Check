@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
   "name": "TCG Price Checker",
-  "version": "3.3.0",
+  "version": "3.4.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAngT1Fka4jGe64hBdgDAK2RfoburI3oh+siM9JNlNIRIzhXanJ8tSlnC2KLn/vtT+vjdRZ2r4jSdNb2qZQ+hkENvSM5zUSkvbJwK40j0OFljw/2CvhCd4POcr4AdijJ/E5hbuzAH5u4Mz8PRcWYJbODa6FwowaVfd0V62yJyFc8afk4MaNQ2qhE+qKFZfu2Awx78zH26N9ohvSpSVcu734hct3azgus/TgP6Kxtp5Y4FQpXCx1oIA4yq6ENRBZV+hVnXlID9boqSoTV36IlLsGmO6Pwg1SrTIys2FWNMVuMmx17DfEEyII8HgBcZ4ztpvxjlfIyMY/Q02BO+VUdBbjQIDAQAB",
   "description": "Compare trading card prices across supported online stores.",
   "icons": {
     "16": "icon-16.png",
@@ -9,7 +10,7 @@
     "48": "icon-48.png",
     "128": "icon.png"
   },
-  "permissions": ["storage", "activeTab", "sidePanel", "permissions"],
+  "permissions": ["storage", "activeTab", "sidePanel", "permissions", "contextMenus"],
   "optional_host_permissions": ["https://*/*"],
   "host_permissions": [
     "https://www.tcgplayer.com/*",

@@ -2,7 +2,17 @@
 
 ## Open
 
+- [ ] Confirm Chrome sync between two real computers.
+- [ ] Auto-detect cards on stores that aren't built in.
 - [ ] Refresh the Gundam and One Piece lists automatically each day. For now, run `npm run update-cards`.
+
+## Done in 3.4.0
+
+- [x] A permanent extension ID, so settings no longer depend on the folder. Moving to this version resets settings once.
+- [x] Regional store lists for Canada and the United States, updated from GitHub without a new version.
+- [x] Add any Shopify store from its own page.
+- [x] TCGplayer prices in your own currency.
+- [x] Stores and settings copied through Chrome sync. Still to confirm on two computers.
 
 ## Done in 3.3.0
 

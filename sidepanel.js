@@ -1,3 +1,5 @@
+import { newStores, planRegions } from "./directory.js";
+import { CURRENCIES } from "./rate.js";
 import { countRarities, filterCards, groupBySet } from "./choices.js";
 import { checkReply, ReloadNeededError } from "./protocol.js";
 import { findProductCode, parseReferences } from "./query.js";
@@ -14,7 +16,8 @@ const MATCH_LABELS = { exact: "Exact match", likely: "Likely match", review: "Ne
 let detected = null;
 let single = null;
 let batch = null;
-let usdToCad = null;
+let usdRates = null;
+let regions = [];
 let stores = [...STORES];
 let settings = { enabledStoreIds: STORES.filter(store => store.enabled).map(store => store.id), customStores: [] };
 const connectionStates = new Map();
@@ -93,17 +96,19 @@ function cardPicture(sources, className, alt = "") {
   next(); return box;
 }
 const usd = value => new Intl.NumberFormat("en-CA", { style: "currency", currency: "USD" }).format(value);
-const inCad = value => usdToCad ? `≈ ${money(value * usdToCad.rate, "CAD")}` : usd(value);
+const myCurrency = () => settings.currency in CURRENCIES ? settings.currency : "CAD";
+const myRate = () => myCurrency() === "USD" ? null : usdRates?.rates?.[myCurrency()] || null;
+const inMine = value => myRate() ? `≈ ${money(value * myRate(), myCurrency())}` : usd(value);
 // A bare date has no time zone, so it must not shift to the day before.
 function dayOf(value) { const date = new Date(value); return Number.isNaN(date.getTime()) ? "" : date.toLocaleDateString(undefined, /^\d{4}-\d{2}-\d{2}$/.test(value) ? { timeZone: "UTC" } : {}); }
-const rateNote = () => usdToCad ? `Converted at 1 USD = ${usdToCad.rate.toFixed(4)} CAD (${dayOf(usdToCad.date)}).` : "US dollars: no exchange rate is available.";
+const rateNote = () => myRate() ? `Converted at 1 USD = ${Number(myRate().toFixed(4))} ${myCurrency()} (${dayOf(usdRates.date)}).` : myCurrency() === "USD" ? "US dollars." : "US dollars: no exchange rate is available.";
 function renderMarket(card) {
   const box = el("div", "market"); box.append(el("strong", "market-title", "TCGplayer price"));
   if (!card.market) { box.append(el("p", "hint", "No TCGplayer price is recorded for this version.")); return box; }
   for (const entry of card.market.prices) {
     const row = el("div", "market-row"), value = entry.market ?? entry.low, right = el("span");
-    right.append(el("strong", "", `${entry.market == null ? "from " : ""}${inCad(value)}`));
-    const details = [usdToCad && usd(value), entry.market != null && entry.low != null && `low ${usd(entry.low)}`].filter(Boolean).join(", "); if (details) right.append(` (${details})`);
+    right.append(el("strong", "", `${entry.market == null ? "from " : ""}${inMine(value)}`));
+    const details = [myRate() && usd(value), entry.market != null && entry.low != null && `low ${usd(entry.low)}`].filter(Boolean).join(", "); if (details) right.append(` (${details})`);
     row.append(el("span", "", entry.finish), right); box.append(row);
   }
   box.append(el("p", "hint", `${card.market.updated ? `Prices from ${dayOf(card.market.updated)}. ` : ""}${rateNote()}`));
@@ -118,7 +123,7 @@ function tcgplayerLink(card, url, direct, showPrices) {
   const prices = showPrices ? card?.market?.prices || [] : [];
   if (!prices.length) { link.textContent = direct ? "View on TCGplayer ↗" : "Search TCGplayer ↗"; return link; }
   const { updated } = card.market, old = updated && Date.now() - Date.parse(updated) > 7 * 24 * 60 * 60000;
-  link.textContent = `TCGplayer${usdToCad ? "" : " (USD)"}: ${prices.map(entry => `${entry.finish} ${entry.market == null ? "from " : ""}${inCad(entry.market ?? entry.low)}`).join(" · ")}${old ? ` (${dayOf(updated)})` : ""} ↗`;
+  link.textContent = `TCGplayer${myRate() ? "" : " (USD)"}: ${prices.map(entry => `${entry.finish} ${entry.market == null ? "from " : ""}${inMine(entry.market ?? entry.low)}`).join(" · ")}${old ? ` (${dayOf(updated)})` : ""} ↗`;
   link.title = `${prices.map(entry => `${entry.finish} ${usd(entry.market ?? entry.low)}`).join(", ")}. ${updated ? `Prices from ${dayOf(updated)}. ` : ""}${rateNote()} Opens TCGplayer.`;
   return link;
 }
@@ -407,9 +412,12 @@ async function searchBatch(current) {
   if (batch !== current) return;
   current.finished = true; setMultiBusy(false); updateBatch(current);
 }
+// Stores in the user's regions, their own, and any other they have switched on.
+function visibleStores() { const enabled = new Set(settings.enabledStoreIds); return stores.filter(store => store.custom || enabled.has(store.id) || (settings.regions || ["CA"]).includes(store.region)); }
 function renderStoreSettings() {
   storeList.replaceChildren(); const enabled = new Set(settings.enabledStoreIds);
-  stores.forEach(store => {
+  const mine = visibleStores();
+  mine.forEach(store => {
     const row = el("div", "store-option"); row.dataset.storeId = store.id;
     const checkbox = document.createElement("input"); checkbox.type = "checkbox"; checkbox.checked = enabled.has(store.id); checkbox.disabled = Boolean(store.closed); checkbox.setAttribute("aria-label", `Include ${store.name} in searches`);
     checkbox.addEventListener("change", async () => { const selected = new Set(settings.enabledStoreIds); checkbox.checked ? selected.add(store.id) : selected.delete(store.id); settings.enabledStoreIds = [...selected]; updateStoreCount(); await saveSettings({ enabledStoreIds: settings.enabledStoreIds }); });
@@ -422,7 +430,7 @@ function renderStoreSettings() {
     storeList.append(row);
   }); updateStoreCount();
 }
-function updateStoreCount() { storeCount.textContent = `${settings.enabledStoreIds.length} of ${stores.length} enabled`; }
+function updateStoreCount() { storeCount.textContent = `${settings.enabledStoreIds.length} of ${visibleStores().length} enabled`; }
 async function saveSettings(patch) { storeSettingsStatus.textContent = "Saving…"; try { const reply = await send({ type: "SAVE_SETTINGS", settings: patch }); storeSettingsStatus.textContent = reply.ok ? "Saved." : "Could not save settings."; } catch (error) { showError(storeSettingsStatus, error); } }
 async function visitStore(store) {
   try {
@@ -434,14 +442,60 @@ async function visitStore(store) {
 async function testStore(store, button) { button.disabled = true; button.textContent = "Checking…"; try { const result = await send({ type: "TEST_STORE", store }); setConnection(store.id, Boolean(result.ok), result.error); } catch (error) { showError(storeSettingsStatus, error); } button.disabled = false; button.textContent = "Check"; }
 async function loadStores() {
   const [settingsResponse, storesResponse] = await Promise.all([send({ type: "GET_SETTINGS" }), send({ type: "GET_STORES" })]);
-  if (settingsResponse?.ok) settings = { ...settings, ...settingsResponse.settings };
+  if (settingsResponse.ok) settings = { ...settings, ...settingsResponse.settings };
   if (!Array.isArray(settings.enabledStoreIds)) settings.enabledStoreIds = STORES.filter(s => s.enabled).map(s => s.id);
   const options = settings.searchOptions || {};
   printingMode.value = options.printing === "any" ? "any" : "exact"; includeJapanese.checked = Boolean(options.japanese); includeGraded.checked = Boolean(options.graded);
   updateFilterCount();
-  stores = (storesResponse?.stores || STORES).map(store => ({ ...store, custom: !STORES.some(s => s.id === store.id) }));
-  renderStoreSettings();
+  stores = storesResponse.stores || [...STORES]; regions = storesResponse.regions || [];
+  renderStoreSettings(); renderRegionForm(); await updateStoreNotices();
 }
+/* Notices at the top of the panel, one per topic. */
+function showNotice(id, text, actions = []) {
+  document.querySelector(`#notices [data-notice="${id}"]`)?.remove(); if (!text) return;
+  const box = el("div", "notice"), row = el("div", "notice-actions"); box.dataset.notice = id;
+  for (const [label, run, secondary] of actions) { const button = el("button", secondary ? "secondary" : "", label); button.type = "button"; button.addEventListener("click", () => run(button)); row.append(button); }
+  box.append(el("span", "", text)); if (actions.length) box.append(row); $("#notices").append(box); return box;
+}
+const permissionsFor = list => ({ origins: list.map(store => `${store.origin}/*`) });
+const names = list => list.length > 4 ? `${list.slice(0, 3).map(store => store.name).join(", ")} and ${list.length - 3} more` : list.map(store => store.name).join(", ");
+async function updateStoreNotices() {
+  const enabled = new Set(settings.enabledStoreIds), checks = await Promise.all(stores.filter(store => enabled.has(store.id) && !store.builtIn && !store.closed).map(async store => await chrome.permissions.contains(permissionsFor([store])) ? null : store));
+  const blocked = checks.filter(Boolean), fresh = newStores(stores, settings);
+  // Synced or shared stores arrive without this computer's permission.
+  showNotice("permission", blocked.length ? `Chrome needs your permission to search ${names(blocked)}.` : "", [["Allow", async () => { if (await chrome.permissions.request(permissionsFor(blocked))) updateStoreNotices(); }]]);
+  const settle = async add => {
+    if (add && !await chrome.permissions.request(permissionsFor(fresh))) return;
+    const knownStoreIds = [...new Set([...(settings.knownStoreIds || []), ...fresh.map(store => store.id)])], enabledStoreIds = add ? [...new Set([...settings.enabledStoreIds, ...fresh.map(store => store.id)])] : settings.enabledStoreIds;
+    settings = { ...settings, knownStoreIds, enabledStoreIds }; await saveSettings({ knownStoreIds, enabledStoreIds }); renderStoreSettings(); updateStoreNotices();
+  };
+  showNotice("new-stores", fresh.length ? `New where you shop: ${names(fresh)}.` : "", [["Add", () => settle(true)], ["No thanks", () => settle(false), true]]);
+}
+/* Where the user shops, and their currency. Shown at the top the first time, then inside Stores. */
+const regionForm = $("#region-form"), currencySelect = $("#currency"), regionStatus = $("#region-status");
+function renderRegionForm() {
+  const first = !settings.regions, chosen = settings.regions || regions.filter(region => navigator.language.endsWith(`-${region.id}`)).map(region => region.id);
+  $("#region-choices").replaceChildren(...regions.map(region => { const label = el("label", "check"), box = el("input"); box.type = "checkbox"; box.value = region.id; box.checked = chosen.includes(region.id); label.append(box, ` ${region.name} (${stores.filter(store => store.region === region.id && !store.custom && !store.closed).length} stores)`); return label; }));
+  currencySelect.replaceChildren(...Object.entries(CURRENCIES).map(([code, name]) => { const option = el("option", "", `${name} (${code})`); option.value = code; return option; }));
+  currencySelect.value = settings.currency || regions.find(region => chosen.includes(region.id))?.currency || "CAD";
+  $("#region-save").textContent = first ? "Start" : "Save";
+  $("#setup").hidden = !first; (first ? $("#setup") : $("#region-home")).append(regionForm);
+}
+// The first region picked sets the currency until the user chooses one themselves.
+$("#region-choices").addEventListener("change", () => { if (settings.currency || currencySelect.dataset.touched) return; const first = regionForm.querySelector("input:checked"); if (first) currencySelect.value = regions.find(region => region.id === first.value).currency; });
+currencySelect.addEventListener("change", () => { currencySelect.dataset.touched = "1"; });
+regionForm.addEventListener("submit", async event => {
+  event.preventDefault(); regionStatus.textContent = "";
+  const after = [...regionForm.querySelectorAll("input:checked")].map(box => box.value), plan = planRegions(stores, settings, settings.regions || null, after);
+  try {
+    const ask = plan.turnedOn.filter(store => !store.builtIn);
+    if (ask.length && !await chrome.permissions.request(permissionsFor(ask))) throw new Error("Permission was not granted, so nothing was changed.");
+    const patch = { regions: after, currency: currencySelect.value, enabledStoreIds: plan.enabledStoreIds, knownStoreIds: plan.knownStoreIds };
+    settings = { ...settings, ...patch }; await saveSettings(patch); renderStoreSettings(); renderRegionForm(); updateStoreNotices();
+    regionStatus.textContent = after.length ? "Saved." : "Saved. Add your own stores below.";
+    if (!after.length) $(".store-settings").open = true;
+  } catch (error) { regionStatus.textContent = error.message; }
+});
 $("#save-stores").addEventListener("click", () => {
   const link = el("a"); link.href = URL.createObjectURL(new Blob([writeStoreList(stores, settings.enabledStoreIds)], { type: "application/json" })); link.download = "tcg-price-checker-stores.json"; link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 10000); storeSettingsStatus.textContent = "Store list saved to your downloads.";
@@ -469,28 +523,57 @@ function showStoreImport(plan) {
       const added = plan.added.map(store => ({ id: `custom-${crypto.randomUUID()}`, name: store.name, origin: store.origin, platform: "shopify", enabled: true, custom: true }));
       const selected = new Set([...settings.enabledStoreIds, ...plan.enable, ...added.filter((_, index) => plan.added[index].enabled).map(store => store.id)]); plan.disable.forEach(id => selected.delete(id));
       settings = { ...settings, customStores: [...(settings.customStores || []), ...added], enabledStoreIds: [...selected] }; stores.push(...added);
-      await saveSettings({ customStores: settings.customStores, enabledStoreIds: settings.enabledStoreIds }); renderStoreSettings(); storeImport.replaceChildren();
+      await saveSettings({ customStores: settings.customStores, enabledStoreIds: settings.enabledStoreIds }); renderStoreSettings(); storeImport.replaceChildren(); updateStoreNotices();
     } catch (error) { storeSettingsStatus.textContent = error.message; apply.disabled = false; }
   });
   actions.append(cancel, apply); storeImport.replaceChildren(el("strong", "", "This list will:"), items, actions);
 }
+// Adds a shop after checking that its search works. Must start from a click, because Chrome asks for permission.
+async function addStore(origin, name = "") {
+  const existing = stores.find(store => store.origin.toLowerCase() === origin.toLowerCase());
+  if (existing?.closed) throw new Error(`${existing.name} has closed.`);
+  if (existing && settings.enabledStoreIds.includes(existing.id)) throw new Error(`${existing.name} is already in your list.`);
+  const permission = { origins: [`${origin}/*`] }, had = await chrome.permissions.contains(permission);
+  if (!had && !await chrome.permissions.request(permission)) throw new Error("Permission was not granted; the store was not added.");
+  storeSettingsStatus.textContent = `Checking ${new URL(origin).hostname}…`;
+  const check = await send({ type: "CHECK_SHOP", origin });
+  if (!check.ok) { if (!had) await chrome.permissions.remove(permission).catch(() => {}); throw new Error(`This store can't be added: ${check.error} Only Shopify stores work.`); }
+  const store = existing || { id: `custom-${crypto.randomUUID()}`, name: name || check.name, origin, platform: "shopify", enabled: true, custom: true };
+  const customStores = existing ? settings.customStores || [] : [...(settings.customStores || []), store], enabledStoreIds = [...new Set([...settings.enabledStoreIds, store.id])];
+  settings = { ...settings, customStores, enabledStoreIds }; if (!existing) stores.push(store);
+  await saveSettings({ customStores, enabledStoreIds }); renderStoreSettings(); setConnection(store.id, true, "Shopify search responded.");
+  storeSettingsStatus.textContent = `Added ${store.name}.`; return store;
+}
 addStoreForm.addEventListener("submit", async event => {
   event.preventDefault(); addStoreButton.disabled = true;
-  try {
-    const name = $("#new-store-name").value.trim(); const origin = cleanOrigin($("#new-store-url").value.trim()); if (!name) throw new Error("Enter a store name.");
-    if (stores.some(store => store.origin.toLowerCase() === origin.toLowerCase())) throw new Error("That store is already in your list.");
-    storeSettingsStatus.textContent = "Requesting permission for this store…";
-    const granted = await chrome.permissions.request({ origins: [`${origin}/*`] }); if (!granted) throw new Error("Permission was not granted; the store was not added.");
-    const store = { id: `custom-${crypto.randomUUID()}`, name, origin, platform: "shopify", enabled: true, custom: true };
-    const customStores = [...(settings.customStores || []), store]; const enabledStoreIds = [...new Set([...settings.enabledStoreIds, store.id])];
-    settings = { ...settings, customStores, enabledStoreIds }; stores.push(store); await saveSettings({ customStores, enabledStoreIds }); addStoreForm.reset(); renderStoreSettings();
-    const rowButton = storeList.querySelector(`[data-store-id="${CSS.escape(store.id)}"] .store-test`); await testStore(store, rowButton);
-  } catch (error) { storeSettingsStatus.textContent = error.message || "Could not add store."; }
+  try { await addStore(cleanOrigin($("#new-store-url").value.trim()), $("#new-store-name").value.trim()); addStoreForm.reset(); }
+  catch (error) { storeSettingsStatus.textContent = error.message || "Could not add store."; }
   finally { addStoreButton.disabled = false; }
+});
+$("#add-current").addEventListener("click", async () => {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    // Chrome hides the address of pages the extension has no access to. The right-click menu always works.
+    if (!/^https:/.test(tab?.url || "")) throw new Error("Chrome isn't sharing this page's address. Right-click the shop's page and choose \"Add this store to TCG Price Checker\".");
+    await addStore(new URL(tab.url).origin);
+  } catch (error) { storeSettingsStatus.textContent = error.message; }
+});
+async function showPendingShop() {
+  const { pendingShop } = await chrome.storage.session.get("pendingShop"); if (!pendingShop) return;
+  await chrome.storage.session.remove("pendingShop");
+  showNotice("pending", `Add ${new URL(pendingShop).hostname} to your stores?`, [["Add store", async button => {
+    button.disabled = true;
+    try { const store = await addStore(pendingShop); showNotice("pending", `Added ${store.name}.`, [["OK", () => showNotice("pending"), true]]); }
+    catch (error) { showNotice("pending", error.message, [["OK", () => showNotice("pending"), true]]); }
+  }], ["Not now", () => showNotice("pending"), true]]);
+}
+chrome.runtime.onMessage.addListener(message => {
+  if (message?.type === "PENDING_SHOP") showPendingShop();
+  if (message?.type === "SETTINGS_SYNCED") loadStores().catch(() => {});
 });
 async function removeStore(store) {
   settings.customStores = (settings.customStores || []).filter(item => item.id !== store.id); settings.enabledStoreIds = settings.enabledStoreIds.filter(id => id !== store.id); stores = stores.filter(item => item.id !== store.id); connectionStates.delete(store.id);
-  await saveSettings({ customStores: settings.customStores, enabledStoreIds: settings.enabledStoreIds }); renderStoreSettings();
+  await saveSettings({ customStores: settings.customStores, enabledStoreIds: settings.enabledStoreIds }); renderStoreSettings(); updateStoreNotices();
   try { await chrome.permissions.remove({ origins: [`${new URL(store.origin).origin}/*`] }); } catch { /* Permission may already be absent. */ }
 }
 async function checkActivePage(andSearch = false) {
@@ -523,8 +606,13 @@ detectButton.addEventListener("click", () => { activatePanel("panel-detect"); ch
 $("#detect-refresh").addEventListener("click", () => checkActivePage(true));
 document.querySelectorAll(".tab").forEach(tab => tab.addEventListener("click", () => activatePanel(tab.dataset.panel)));
 chrome.tabs.onActivated?.addListener(() => { if (!$("#panel-detect").hidden) checkActivePage(false); });
-send({ type: "GET_UPDATE" }).then(reply => { if (reply.data) { $("#update-version").textContent = `Version ${reply.data} is available.`; $("#update-notice").hidden = false; } }).catch(() => { /* Checked again next time. */ });
-send({ type: "GET_RATE" }).then(reply => { usdToCad = reply.data || null; }).catch(() => { /* Prices stay in US dollars. */ });
+send({ type: "GET_UPDATE" }).then(reply => {
+  if (!reply.data) return;
+  const link = el("a", "", "How to update ↗"); link.href = "https://github.com/robostrike/Chrome_Extension_TCG_Check#install-or-update"; link.target = "_blank"; link.rel = "noopener noreferrer";
+  showNotice("update", `Version ${reply.data} is available. `).append(link);
+}).catch(() => { /* Checked again next time. */ });
+send({ type: "GET_RATE" }).then(reply => { usdRates = reply.data || null; }).catch(() => { /* Prices stay in US dollars. */ });
+showPendingShop();
 loadStores().catch(error => {
   renderStoreSettings();
   if (error instanceof ReloadNeededError) showError(statusBox, error); else storeSettingsStatus.textContent = "Could not load saved store selection.";

@@ -6,7 +6,10 @@ import { codeCards, codeGamesFor } from "./codecards.js";
 import { catalogClient, storeClient } from "./http.js";
 import { bestPrices } from "./pricing.js";
 import { VERSION } from "./protocol.js";
-import { getUsdToCad } from "./rate.js";
+import { loadDirectory, mergeStores } from "./directory.js";
+import { getUsdRates } from "./rate.js";
+import { cleanOrigin } from "./storelist.js";
+import { pushSettings, readSynced } from "./sync.js";
 import { getUpdate } from "./update.js";
 
 const DEFAULT_STORE_IDS = STORES.filter(store => store.enabled).map(store => store.id);
@@ -17,25 +20,46 @@ function withStoreDefaults(saved = {}) {
   if (!Array.isArray(settings.customStores)) settings.customStores = [];
   if (!Array.isArray(settings.enabledStoreIds)) settings.enabledStoreIds = [...DEFAULT_STORE_IDS];
   else if (!Array.isArray(settings.knownStoreIds)) settings.enabledStoreIds = [...new Set([...settings.enabledStoreIds, ...DEFAULT_STORE_IDS])];
-  else settings.enabledStoreIds = [...new Set([...settings.enabledStoreIds, ...DEFAULT_STORE_IDS.filter(id => !settings.knownStoreIds.includes(id))])];
+  else if (!settings.regions || settings.regions.includes("CA")) settings.enabledStoreIds = [...new Set([...settings.enabledStoreIds, ...DEFAULT_STORE_IDS.filter(id => !settings.knownStoreIds.includes(id))])];
   const closed = new Set(STORES.filter(store => store.closed).map(store => store.id));
   settings.enabledStoreIds = settings.enabledStoreIds.filter(id => !closed.has(id));
-  settings.knownStoreIds = STORES.map(store => store.id);
+  settings.knownStoreIds = [...new Set([...(settings.knownStoreIds || []), ...STORES.map(store => store.id)])];
   return settings;
 }
 
 chrome.runtime.onInstalled.addListener(async () => {
   const existing = await chrome.storage.local.get({ settings: {}, recentSearches: [] });
   await chrome.storage.local.set({ settings: withStoreDefaults(existing.settings), recentSearches: existing.recentSearches });
+  await chrome.contextMenus.removeAll();
+  chrome.contextMenus.create({ id: "add-store", title: "Add this store to TCG Price Checker", contexts: ["page"], documentUrlPatterns: ["https://*/*"] });
+});
+// The side panel must open straight away: Chrome only allows it as a direct result of the click.
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  if (info.menuItemId !== "add-store") return;
+  chrome.sidePanel.open({ tabId: tab.id }).catch(() => {});
+  chrome.storage.session.set({ pendingShop: new URL(info.pageUrl).origin }).then(() => chrome.runtime.sendMessage({ type: "PENDING_SHOP" })).catch(() => { /* The panel reads it when it opens. */ });
 });
 if (chrome.sidePanel) chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 
 async function getSettings() {
-  const saved = await chrome.storage.local.get({ settings: {} });
-  return withStoreDefaults(saved.settings);
+  const { settings } = await chrome.storage.local.get({ settings: {} });
+  if (settings.savedAt) return withStoreDefaults(settings);
+  // Nothing chosen on this computer yet: start from the user's other computers, if there are any.
+  const synced = readSynced(await chrome.storage.sync.get(["settings", "customStores"]).catch(() => null), settings);
+  if (synced) await chrome.storage.local.set({ settings: synced });
+  return withStoreDefaults(synced || settings);
 }
+chrome.storage.sync.onChanged.addListener(async () => {
+  const [{ settings }, synced] = await Promise.all([chrome.storage.local.get({ settings: {} }), chrome.storage.sync.get(["settings", "customStores"])]);
+  const newer = readSynced(synced, settings);
+  if (!newer) return;
+  await chrome.storage.local.set({ settings: newer });
+  chrome.runtime.sendMessage({ type: "SETTINGS_SYNCED" }).catch(() => {});
+});
+const getDirectory = () => loadDirectory({ client: catalogClient, storage: chrome.storage.local, bundled: async () => (await fetch(chrome.runtime.getURL("regions.json"))).json() });
 async function getStores() {
-  return [...STORES, ...(await getSettings()).customStores];
+  const [settings, directory] = await Promise.all([getSettings(), getDirectory()]);
+  return { stores: mergeStores(STORES, directory, settings.customStores), regions: directory.regions };
 }
 
 async function probeStore(store) {
@@ -54,6 +78,14 @@ async function probeStore(store) {
   } catch (error) {
     return { ok: false, error: describeError(error) };
   }
+}
+
+// Checks a shop before it is added, and reads the name it gives itself.
+async function checkShop(address) {
+  const origin = cleanOrigin(address), probe = await probeStore({ origin, platform: "shopify" });
+  if (!probe.ok) return probe;
+  const info = await storeClient.getJson(`${origin}/meta.json`).catch(() => null);
+  return { ok: true, name: String(info?.name || new URL(origin).hostname.replace(/^www\./, "")).slice(0, 60) };
 }
 
 const describeError = error => error.name === "TimeoutError" ? "Connection timed out." : (error.message || "Connection failed.");
@@ -104,9 +136,9 @@ const running = new Set(), cancelled = new Set();
 
 async function searchAllStores(message) {
   const query = readQuery(message);
-  const settings = await getSettings();
+  const [settings, { stores }] = await Promise.all([getSettings(), getStores()]);
   const enabledIds = new Set(settings.enabledStoreIds);
-  const activeStores = [...STORES, ...settings.customStores].filter(store => !store.closed && store.enabled !== false && enabledIds.has(store.id));
+  const activeStores = stores.filter(store => !store.closed && store.enabled !== false && enabledIds.has(store.id));
   if (!activeStores.length) throw new Error("Enable at least one supported store before searching.");
 
   const identity = await identify(message);
@@ -162,7 +194,11 @@ async function keepAlive(work) {
 
 let settingsWrite = Promise.resolve();
 function saveSettings(patch) {
-  settingsWrite = settingsWrite.catch(() => {}).then(async () => chrome.storage.local.set({ settings: { ...await getSettings(), ...patch } }));
+  settingsWrite = settingsWrite.catch(() => {}).then(async () => {
+    const settings = { ...await getSettings(), ...patch, savedAt: Date.now() };
+    await chrome.storage.local.set({ settings });
+    await pushSettings(chrome.storage.sync, settings).catch(() => { /* Too large, or sync is unavailable: local settings still work. */ });
+  });
   return settingsWrite;
 }
 
@@ -181,7 +217,7 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     return true;
   }
   if (message?.type === "GET_RATE") {
-    getUsdToCad({ client: catalogClient, storage: chrome.storage.local }).then(data => sendResponse({ ok: true, data })).catch(() => sendResponse({ ok: false }));
+    getUsdRates({ client: catalogClient, storage: chrome.storage.local }).then(data => sendResponse({ ok: true, data })).catch(() => sendResponse({ ok: false }));
     return true;
   }
   if (message?.type === "CANCEL_SEARCH") {
@@ -207,8 +243,12 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     probeStore(message.store).then(sendResponse).catch(error => sendResponse({ ok: false, error: error.message }));
     return true;
   }
+  if (message?.type === "CHECK_SHOP") {
+    checkShop(message.origin).then(sendResponse).catch(error => sendResponse({ ok: false, error: describeError(error) }));
+    return true;
+  }
   if (message?.type === "GET_STORES") {
-    getStores().then(stores => sendResponse({ ok: true, stores })).catch(() => sendResponse({ ok: false, stores: STORES }));
+    getStores().then(data => sendResponse({ ok: true, ...data })).catch(() => sendResponse({ ok: false, stores: STORES }));
     return true;
   }
 });

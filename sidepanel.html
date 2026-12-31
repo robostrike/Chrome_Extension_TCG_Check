@@ -12,14 +12,22 @@
       <div><div class="eyebrow">MULTI-STORE PRICE SEARCH</div><h1>TCG Price Checker</h1></div>
       <div class="header-actions"><button id="detect-button" class="secondary detect-button" type="button" aria-pressed="false">Auto-detect</button><span class="version">V3</span></div>
     </header>
-    <div id="update-notice" class="update-notice" hidden><span id="update-version"></span> <a href="https://github.com/robostrike/Chrome_Extension_TCG_Check#install-or-update" target="_blank" rel="noopener noreferrer">How to update ↗</a></div>
+    <div id="notices" aria-live="polite"></div>
+    <section id="setup" class="setup" aria-label="First-time setup" hidden><h2>Where do you shop?</h2><p class="hint">Pick one or more. You can change this under Stores, and add any Shopify store yourself.</p></section>
     <details class="store-settings">
       <summary>Stores <span id="store-count" class="store-count"></span></summary>
+      <div id="region-home"><form id="region-form" class="region-form">
+        <div id="region-choices" role="group" aria-label="Where you shop"></div>
+        <label for="currency">Show TCGplayer prices in</label>
+        <div class="region-row"><select id="currency"></select><button id="region-save" type="submit">Save</button></div>
+        <div id="region-status" class="store-settings-status" aria-live="polite"></div>
+      </form></div>
       <p class="hint">Green means Shopify search responded. Red means it could not connect or Shopify search is unavailable.</p>
       <div id="store-list" class="store-list"></div>
       <form id="add-store-form" class="add-store-form">
         <strong>Add your own Shopify store</strong>
-        <label for="new-store-name">Store name</label><input id="new-store-name" type="text" maxlength="60" placeholder="My card shop" required>
+        <button id="add-current" class="secondary" type="button">Add the store I'm viewing</button>
+        <label for="new-store-name">Store name (optional)</label><input id="new-store-name" type="text" maxlength="60" placeholder="Read from the store">
         <label for="new-store-url">Store URL (HTTPS)</label><input id="new-store-url" type="url" placeholder="https://example.com" required>
         <button id="add-store-button" type="submit">Add store</button>
       </form>

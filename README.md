@@ -17,7 +17,7 @@ The first time only, finish in Chrome:
 
 **To update**, run `install.bat` again, then press the Reload arrow on the extension at `chrome://extensions`. The side panel tells you when a new version is out. Your stores and settings are kept.
 
-**Mac, Linux or ChromeOS: [download the zip](https://github.com/robostrike/Chrome_Extension_TCG_Check/releases/latest/download/tcg-price-checker.zip)**, extract it somewhere permanent, and follow the same steps with the `tcg-price-checker` folder. To update, replace the contents of that same folder. Chrome treats a different folder as a new extension, without your settings.
+**Mac, Linux or ChromeOS: [download the zip](https://github.com/robostrike/Chrome_Extension_TCG_Check/releases/latest/download/tcg-price-checker.zip)**, extract it somewhere permanent, and follow the same steps with the `tcg-price-checker` folder. To update, replace the contents of that same folder. Your settings are kept.
 
 ## How a search works
 
@@ -34,7 +34,7 @@ The first time only, finish in Chrome:
 Only exact, in-stock listings can become a "Lowest" price, and each finish is priced separately.
 Gundam and One Piece versions (Alternate Art, Manga, SP, LR+) share one product code, so `versions.js` tells them apart by the store's wording.
 
-TCGplayer prices are converted to Canadian dollars at the daily European Central Bank rate; hover over them for the US price. They come from the card databases, not from TCGplayer directly.
+TCGplayer prices are converted to your currency at the daily European Central Bank rate; hover over them for the US price. They come from the card databases, not from TCGplayer directly.
 In a card list, choose all the versions first; the stores are then searched for the whole list.
 
 ## Search options
@@ -55,37 +55,38 @@ The lists and their prices are only as new as the last update. To refresh them:
 
 The data comes from [TCGCSV](https://tcgcsv.com/docs), which updates once a day and asks apps to read a saved copy instead of calling it directly. Add `-- --force` to update twice in one day. The panel shows the price date once prices are over a week old.
 
-## Stores
+## Known store problems
 
-Stores are listed in `stores.js`. As of December 2026, Sequence Gaming's website is closed, and Rednails 2 blocked automated searches in testing. The results link to a blocked store's own search page.
+As of December 2026, Sequence Gaming's website is closed, and Rednails 2 blocked automated searches in testing. The results link to a blocked store's own search page.
 
-## Your own store list
+## Your stores
 
-Your stores are saved in your own browser and stay there when the extension updates. In the **Stores** section you can:
+The first time you open the panel, choose where you shop (Canada, the United States, or both) and which currency to show TCGplayer prices in. You can change both later in the **Stores** section.
 
-- turn any store on or off, and add your own Shopify stores
-- **Save list** to a file, as a backup or to send to a friend
-- **Load list** from a file. It shows the changes first, and leaves stores that aren't in the file alone
+Your choices stay in your own browser and are kept when the extension updates. You can also:
 
-## Add a Shopify store for everyone
+- turn any store on or off
+- add any Shopify store: open its website, right-click the page and choose **Add this store to TCG Price Checker**. The **Add the store I'm viewing** button does the same when Chrome shares the page's address
+- **Save list** to a file, as a backup or to send to a friend, and **Load list** from one. Loading shows the changes first
 
-1. Open `stores.js`.
-2. Add a record with a unique `id`, display `name`, `origin`, `platform: "shopify"`, and `enabled: true`.
-3. Add that domain to `host_permissions` in `manifest.json`.
-4. Add that domain to the `matches` array in `manifest.json` if automatic page detection is wanted.
-5. Reload the extension from `chrome://extensions`.
+If you use Chrome sync, your stores and settings should also reach your other computers with the extension installed. Chrome asks for permission once on each computer for stores that aren't built in.
 
-Example:
+Only Shopify stores work. The extension checks a store before adding it.
 
-```js
-{
-  id: "example",
-  name: "Example Cards",
-  origin: "https://example.ca",
-  platform: "shopify",
-  enabled: true
-}
+## Add a store for everyone
+
+Add it to `regions.json` and push to `main`. No new version is needed: everyone who shops in that region is offered the store within a day.
+
+```json
+{ "id": "us-example-cards", "name": "Example Cards", "url": "https://example.com", "region": "US" }
 ```
+
+- `id` must be unique, and must never change or be reused.
+- `url` is the homepage only, starting with `https://`.
+- To add a country, add it to `regions` with its two-letter code and currency.
+- To retire a store, add its `id` to `closed`.
+
+The original Canadian stores are in `stores.js` and `manifest.json`, so they need no extra permission.
 
 ## Testing retailer endpoints
 
@@ -109,6 +110,8 @@ A store may block or customize these endpoints. If so, it needs a custom adapter
 - Stores share a request limit. After an HTTP 429, all store requests pause, then each is retried once.
 
 ## Publishing a version
+
+Never change `key` in `manifest.json`: it gives the extension its permanent ID, and a new one would reset everyone's settings.
 
 Change `version` in `manifest.json` and `VERSION` in `protocol.js`, then push to `main`. GitHub runs the tests and publishes the download, and everyone's side panel shows the update notice within about half a day.
 
