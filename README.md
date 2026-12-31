@@ -18,6 +18,8 @@ Gundam and One Piece are matched on the printed product code, without a card dat
 
 ## Search options
 
+Open **Filters** beside the Single/Multiple tabs. The number on the button counts the options changed from their defaults.
+
 - **Which printing**: the exact printing (default), or the cheapest of any printing.
 - **Include Japanese** and **Include graded**: off by default. The results say how many listings were hidden.
 

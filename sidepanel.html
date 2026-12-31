@@ -24,19 +24,21 @@
       </form>
       <div id="store-settings-status" class="store-settings-status" aria-live="polite"></div>
     </details>
-    <fieldset class="search-options">
-      <legend>Search options</legend>
-      <label for="printing-mode">Which printing</label>
-      <select id="printing-mode"><option value="exact">Exact printing</option><option value="any">Cheapest of any printing</option></select>
-      <div class="filter-row">
-        <label class="check"><input id="include-japanese" type="checkbox"> Include Japanese</label>
-        <label class="check"><input id="include-graded" type="checkbox"> Include graded</label>
-      </div>
-    </fieldset>
-    <nav class="tabs" role="tablist" aria-label="Search mode">
-      <button class="tab active" id="tab-single" role="tab" aria-selected="true" aria-controls="panel-single" data-panel="panel-single">Single</button>
-      <button class="tab" id="tab-multiple" role="tab" aria-selected="false" aria-controls="panel-multiple" data-panel="panel-multiple">Multiple</button>
-    </nav>
+    <div class="mode-row">
+      <nav class="tabs" role="tablist" aria-label="Search mode">
+        <button class="tab active" id="tab-single" role="tab" aria-selected="true" aria-controls="panel-single" data-panel="panel-single">Single</button>
+        <button class="tab" id="tab-multiple" role="tab" aria-selected="false" aria-controls="panel-multiple" data-panel="panel-multiple">Multiple</button>
+      </nav>
+      <details id="filter-menu" class="filter-menu">
+        <summary>Filters<span id="filter-count" class="filter-count" hidden></span></summary>
+        <div class="filter-popup" role="group" aria-label="Search filters">
+          <label for="printing-mode">Which printing</label>
+          <select id="printing-mode"><option value="exact">Exact printing</option><option value="any">Cheapest of any printing</option></select>
+          <label class="check"><input id="include-japanese" type="checkbox"> Include Japanese</label>
+          <label class="check"><input id="include-graded" type="checkbox"> Include graded</label>
+        </div>
+      </details>
+    </div>
     <section id="panel-single" class="tab-panel" role="tabpanel" aria-labelledby="tab-single">
       <form id="search-form" class="search-panel">
         <label for="game">Trading card game</label>

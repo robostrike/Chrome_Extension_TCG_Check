@@ -208,7 +208,16 @@ async function runSingle(request) {
   finally { singleButton.disabled = false; singleButton.textContent = "Search"; }
 }
 form.addEventListener("submit", event => { event.preventDefault(); runSingle({ term: input.value }); });
+const filterMenu = $("#filter-menu"), filterCount = $("#filter-count");
+function updateFilterCount() {
+  const active = [printingMode.value === "any" && "any printing", includeJapanese.checked && "Japanese included", includeGraded.checked && "graded included"].filter(Boolean);
+  filterCount.hidden = !active.length; filterCount.textContent = active.length || "";
+  filterMenu.querySelector("summary").title = active.length ? `On: ${active.join(", ")}` : "Exact printing; Japanese and graded hidden";
+}
+document.addEventListener("click", event => { if (!filterMenu.contains(event.target)) filterMenu.open = false; });
+document.addEventListener("keydown", event => { if (event.key === "Escape" && filterMenu.open) { filterMenu.open = false; filterMenu.querySelector("summary").focus(); } });
 [printingMode, includeJapanese, includeGraded].forEach(control => control.addEventListener("change", async () => {
+  updateFilterCount();
   await saveSettings({ searchOptions: { printing: printingMode.value, japanese: includeJapanese.checked, graded: includeGraded.checked } });
   if (lastSingle && !singleButton.disabled && !$("#panel-single").hidden) runSingle(lastSingle);
 }));
@@ -260,6 +269,7 @@ async function loadStores() {
   if (!Array.isArray(settings.enabledStoreIds)) settings.enabledStoreIds = STORES.filter(s => s.enabled).map(s => s.id);
   const options = settings.searchOptions || {};
   printingMode.value = options.printing === "any" ? "any" : "exact"; includeJapanese.checked = Boolean(options.japanese); includeGraded.checked = Boolean(options.graded);
+  updateFilterCount();
   stores = (storesResponse?.stores || STORES).map(store => ({ ...store, custom: !STORES.some(s => s.id === store.id) }));
   renderStoreSettings();
 }
